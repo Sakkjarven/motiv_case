@@ -6,8 +6,7 @@
 // Пустая строка — стенд на том же адресе, что и приложение (демо-сборка на стенде: /app/).
 const RAW_URL = process.env.REACT_APP_STAND_URL;
 export const STAND_URL = (RAW_URL === undefined ? 'http://localhost:8080' : RAW_URL).replace(/\/$/, '');
-const CLIENT_ID = process.env.REACT_APP_CLIENT_ID || 'demo';
-const CLIENT_SECRET = process.env.REACT_APP_CLIENT_SECRET || 'demo';
+const AGENT_BASE = (process.env.REACT_APP_AGENT_URL || 'http://localhost:8000/chat').replace(/\/chat\/?$/, '');
 const KEY = 'motiv_stand_session';
 
 // Ошибка стенда: { status, code, message } — тексты можно показывать абоненту.
@@ -54,13 +53,12 @@ export const getSession = () => session;
 export const getToken = () => (session ? session.access_token : null);
 
 async function tokenRequest(params) {
-  const r = await fetch(`${STAND_URL}/oauth/token`, {
+  const r = await fetch(`${AGENT_BASE}/session/token`, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: 'Basic ' + btoa(`${CLIENT_ID}:${CLIENT_SECRET}`),
+      'Content-Type': 'application/json',
     },
-    body: new URLSearchParams(params).toString(),
+    body: JSON.stringify(params),
   });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new StandError(r.status, body);
@@ -112,6 +110,7 @@ export const handoff = (payload) => call('/handoff', { method: 'POST', body: pay
 export const resetSubscriber = () => call('/reset', { method: 'POST' });
 // Ссылка на пополнение на нужную сумму. Платит человек на странице оплаты, не агент.
 export const createPaymentLink = (amount) => call('/payment/link', { method: 'POST', body: { amount } });
+export const getPaymentStatus = (id) => call(`/payment/${encodeURIComponent(id)}`);
 
 // Ссылки на оплату открываются с токеном абонента во фрагменте (как «телефон абонента»): приложение добавляет его само,
 // поэтому агенту токен в ссылку вставлять не нужно.

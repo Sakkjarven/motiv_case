@@ -77,7 +77,9 @@ async function* remoteAgent({ message, topic, history, token }) {
   const r = await fetch(AGENT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ message, ...(topic && { topic }), history }),
+    body: JSON.stringify({ ...(topic ? { topic } : { message }), history: history.slice(-20).map((item) => ({
+      role: item.role, content: item.content.slice(0, 1000),
+    })) }),
   });
   if (!r.ok) throw new Error(`Агент ответил ${r.status}`);
   const ctype = r.headers.get('content-type') || '';

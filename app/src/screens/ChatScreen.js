@@ -81,6 +81,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     const text = (raw !== undefined ? raw : input).trim();
     if (!text || busy) return;
     setInput('');
+    setQuestionContext('');
     const history = messagesRef.current
       .filter((m) => !m.steps && !m.system && !m.navigation && (m.role === 'user' || m.role === 'assistant'))
       .map((m) => ({ role: m.role, content: asHistoryText(m) }))
@@ -333,7 +334,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
           onOperator={() => { closeHistory(); setQuestionContext(''); send('Соедините с оператором', undefined, ''); }} />
       )}
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
-        onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Если вы оплатили на странице оплаты, баланс уже обновился.' }); onProfileChanged?.(); }} />}
+        onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Оплата подтверждена стендом. Проверьте обновлённый баланс или повторите диагностику.' }); onProfileChanged?.(); }} />}
       {sheet && <ServiceSheet button={sheet} onDone={onServiceDone} onClose={() => setSheet(null)} />}
     </>
   );

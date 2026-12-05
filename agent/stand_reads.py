@@ -11,6 +11,8 @@ class KnowledgeTopic(StrEnum):
     ROAMING = "роуминг"
     APN = "настройки точки доступа APN"
     TETHERING = "режим модема раздача мобильного интернета"
+    WHITE_LIST = "белые списки ограничения мобильного интернета"
+    SIM_COOLDOWN = "охлаждение SIM капча"
 
 
 class StandProtocolError(RuntimeError):

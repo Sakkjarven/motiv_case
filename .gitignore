@@ -1,2 +1,8 @@
 .env
 .vscode
+.venv/
+__pycache__/
+*.pyc
+app/node_modules/
+app/build/
+.local-run/
