@@ -223,7 +223,7 @@ def needs_apn_article(request: TopicRequest, result: EvidenceBundle) -> bool:
 
 
 def _operator(result: EvidenceBundle, text: str) -> None:
-    result.next_step = NextStep(kind="offer_operator", guidance=_OPERATOR)
+    result.next_step = NextStep(kind="offer_operator", guidance=text if text.endswith("?") else _OPERATOR)
     result.events.append(message(text, [operator_button()], outcome="needs_input"))
 
 
@@ -426,7 +426,7 @@ def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, f
             result.next_step = NextStep(kind="advise", guidance=f"Покупка пакета не снимает охлаждение SIM. {_SIM_SMS}",
                                         pending_kind="sim_cooldown")
         elif request.slots.cooldown_check == "sms_completed":
-            _operator(result, "По свежему профилю охлаждение ещё действует. Передать результаты оператору?")
+            _operator(result, "По свежему профилю охлаждение всё ещё действует. Передать результаты оператору?")
     if diagnosis.cause == InternetCause.CHECK_APN and facts.subscription_unpaid is False and any(
         fact.id == "internet_diagnosis" and fact.display_value == _DIAGNOSES[InternetCause.SUBSCRIPTION_UNPAID]
         for fact in context.fact_refs

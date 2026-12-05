@@ -933,6 +933,8 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
     cooldown = next((item.slots.cooldown_check for item in understood.requests if item.slots.cooldown_check), None)
     cooling = _cooling_active(evidence.facts, evidence.checks)
     if cooldown == "sms_link_unavailable":
+        if cooling and next_step and next_step.kind == "offer_operator":
+            return _operator_offer(next_step.guidance)
         return _operator_offer("Если ссылка из SMS МОТИВ не открывается, передать обращение оператору?")
     if cooling or next_step and (next_step.pending_kind == "sim_cooldown" or
                                  COOLDOWN.search(_normalized(next_step.guidance))):
@@ -940,6 +942,8 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
             return _step("advise", "Покупка пакета добавляет трафик. Охлаждение SIM снимается отдельной проверкой "
                          "по ссылке из SMS от МОТИВ.", "sim_cooldown")
         if cooldown == "sms_completed":
+            if cooling and next_step and next_step.kind == "offer_operator":
+                return _operator_offer(next_step.guidance)
             return _step("advise", "Проверка по ссылке пройдена по вашим словам. Охлаждение всё ещё действует по свежим данным. "
                          "Следуйте указаниям из SMS МОТИВ. Если доступ не появится, можно обратиться к оператору.", "sim_cooldown")
         guidance = next_step.guidance if next_step else "Пройдите проверку по ссылке из SMS от МОТИВ."
@@ -1180,7 +1184,7 @@ def _fallback_text(turn: TurnInput, understood: Understanding, evidence: Evidenc
     guidance = step.detail.guidance if step else ""
     if guidance and not any(guidance in part for part in parts):
         # Keep the actual clarification/offer in the fallback even with many facts.
-        prefix = " ".join(parts)[: 1799 - len(guidance)].rstrip()
+        prefix = " ".join(part for part in parts if part not in guidance)[: 1799 - len(guidance)].rstrip()
         return " ".join(filter(None, (prefix, guidance)))
     return " ".join(parts)[:1800].rstrip() or "Не удалось подтвердить ответ по доступным данным. Уточните вопрос."
 

@@ -25,9 +25,12 @@ GENERIC = "Я сверил данные по вашему запросу. Нап
 
 
 @pytest_asyncio.fixture
-async def chat(monkeypatch, tmp_path):
+async def chat(monkeypatch, tmp_path, request):
     snapshot = base_profile()
     snapshot["regional_restriction"] = True
+    if getattr(request, "param", None) == "cooldown":
+        snapshot["regional_restriction"] = False
+        snapshot["billing"]["services"]["service"].append({"id": 2208, "is_blocked": False})
     snapshot["billing"]["tariff"] = {"tariffPlan": {"name": "Свой тариф Свердловская"}}
     snapshot["roaming"]["charge_date"] = "2027-01-20"
     snapshot["detalization"] = {"operations": [
@@ -155,3 +158,15 @@ async def test_roaming_followup_reports_unavailable_price_instead_of_generic_dra
     result = await send("А звонки сколько стоят?")
     assert "Стоимость звонков" in message(result) and "не подтверждена" in message(result)
     assert ("roaming", "Турция", "calls") in calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat", ["cooldown"], indirect=True)
+async def test_sms_followup_offers_one_escalation_question_without_transferring_the_chat(chat):
+    send, _, calls = chat
+    assert "охлаждения" in message(await send("Почему не работает интернет?"))
+    failed = await send("Ссылка из SMS не открывается. Что мне теперь делать?")
+    text = message(failed)
+    assert "ссылка из SMS" in text and text.count("?") == 1
+    assert not any(event["type"] in {"handoff", "handoff_offer"} for event in failed)
+    assert calls.count("profile") == 1
