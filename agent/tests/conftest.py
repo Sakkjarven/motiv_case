@@ -57,7 +57,7 @@ def stand_transport() -> httpx.MockTransport:
         if path == "/profile":
             bearer = request.headers.get("Authorization", "")
             token = bearer.removeprefix("Bearer ")
-            fname = SUBSCRIBER_PROFILE.get(token)
+            fname = SUBSCRIBER_PROFILE.get("tok-9000000003" if token == "tok-refreshed" else token)
             if not fname:
                 return httpx.Response(401, json={"code": 10121, "message": "Токен истёк, войдите заново"})
             return httpx.Response(200, json=load_fixture(fname))

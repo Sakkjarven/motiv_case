@@ -179,6 +179,9 @@ class SessionService:
                 tokens = await self.stand.token_refresh(session.refresh_token)
             except StandError as exc:
                 raise SessionError(401, exc.code, exc.message or "Сессия истекла") from exc
+            if await self._owner_from_profile(tokens.access_token, self.stand) != session.owner_id:
+                await self.store.delete(session_id)
+                raise SessionError(401, None, "Войдите в приложение снова")
             applied = await self.store.update_tokens(
                 session_id, tokens.access_token, tokens.refresh_token, tokens.expires_in, lease
             )

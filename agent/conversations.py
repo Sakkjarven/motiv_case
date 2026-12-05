@@ -183,7 +183,9 @@ class SqliteConversationRepository:
 
         return await self.db.transaction(load)
 
-    async def append_dialog_turn(self, command: SaveTurn) -> bool:
+    async def append_dialog_turn(self, command: SaveTurn, *, session_id: str | None = None,
+                                 request_id: str | None = None, blocks: list | None = None,
+                                 offer: dict | None = None, title_text: str | None = None) -> bool:
         """CAS commit of messages, state and response ID, or no writes.
 
         True authorizes the caller to publish the buffered content events.
@@ -201,6 +203,8 @@ class SqliteConversationRepository:
         payload = context.model_dump_json(exclude={"history"})
 
         def commit(conn):
+            if session_id is not None and not self._session_current(conn, session_id, command.owner_id):
+                return False
             owned = conn.execute(
                 "SELECT 1 FROM conversations WHERE id = ? AND owner_id = ?",
                 (command.conversation_id, command.owner_id),
@@ -231,6 +235,18 @@ class SqliteConversationRepository:
                 (command.response_id, command.conversation_id, seq + 1, command.outcome, now),
             )
             conn.execute(
+                "INSERT INTO response_display VALUES (?, ?, ?, ?)",
+                (command.response_id, command.conversation_id, request_id,
+                 json.dumps(blocks or [], ensure_ascii=False)),
+            )
+            if offer is not None:
+                conn.execute(
+                    "INSERT INTO handoff_actions (id, response_id, conversation_id, session_id, revision, payload)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (offer["id"], command.response_id, command.conversation_id, session_id,
+                     context.revision, json.dumps(offer["payload"], ensure_ascii=False)),
+                )
+            conn.execute(
                 "INSERT INTO conversation_states (conversation_id, version, revision, payload, updated_at)"
                 " VALUES (?, 1, ?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET"
                 " version = excluded.version, revision = excluded.revision, payload = excluded.payload,"
@@ -238,6 +254,7 @@ class SqliteConversationRepository:
                 (command.conversation_id, context.revision, payload, now),
             )
             conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, command.conversation_id))
+            self._auto_title(conn, command.conversation_id, title_text)
             return True
 
         try:
@@ -248,6 +265,7 @@ class SqliteConversationRepository:
 
     async def create(self, owner_id: str, title: str | None = None) -> ConversationDetail:
         conversation_id = secrets.token_hex(8)
+        mode = "pending" if title is None else "fixed"
         title = sanitize_replika(title or "") or DEFAULT_TITLE
         now = time.time()
 
@@ -257,6 +275,7 @@ class SqliteConversationRepository:
                 " VALUES (?, ?, ?, ?, ?)",
                 (conversation_id, owner_id, title, now, now),
             )
+            conn.execute("INSERT INTO conversation_names VALUES (?, ?)", (conversation_id, mode))
             conn.execute(
                 "INSERT INTO messages (conversation_id, seq, role, content, created_at)"
                 " VALUES (?, 0, 'assistant', ?, ?)",
@@ -286,7 +305,7 @@ class SqliteConversationRepository:
             for r in rows
         ]
 
-    async def get(self, owner_id: str, conversation_id: str) -> ConversationDetail | None:
+    async def get(self, owner_id: str, conversation_id: str, *, session_id: str | None = None) -> ConversationDetail | None:
         row = await self.db.query_one(
             "SELECT id, title, updated_at FROM conversations WHERE id = ? AND owner_id = ?",
             (conversation_id, owner_id),
@@ -294,11 +313,19 @@ class SqliteConversationRepository:
         if row is None:
             return None
         msgs = await self.db.query(
-            "SELECT m.role, m.content, t.id AS response_id, t.outcome, f.rating, f.reason, f.comment"
+            "SELECT m.role, m.content, t.id AS response_id, t.outcome, f.rating, f.reason, f.comment,"
+            " d.request_id, d.blocks, a.status AS action_status, a.ticket_id,"
+            " CASE WHEN a.status = 'offered' AND a.revision = s.revision AND a.session_id = ?"
+            " THEN a.id END AS active_action_id,"
+            " CASE WHEN a.status = 'offered' AND a.revision = s.revision AND a.session_id = ?"
+            " THEN a.payload END AS active_payload"
             " FROM messages m LEFT JOIN response_turns t ON t.conversation_id = m.conversation_id"
             " AND t.message_seq = m.seq LEFT JOIN response_feedback f ON f.response_id = t.id"
+            " LEFT JOIN response_display d ON d.response_id = t.id"
+            " LEFT JOIN handoff_actions a ON a.response_id = t.id"
+            " LEFT JOIN conversation_states s ON s.conversation_id = m.conversation_id"
             " WHERE m.conversation_id = ? ORDER BY m.seq",
-            (conversation_id,),
+            (session_id, session_id, conversation_id),
         )
         return ConversationDetail(
             id=row["id"],
@@ -309,6 +336,16 @@ class SqliteConversationRepository:
                 feedback_eligible=m["outcome"] == "answered",
                 feedback={"rating": m["rating"], "reason": m["reason"], "comment": m["comment"]}
                 if m["rating"] else None,
+                request_id=m["request_id"], blocks=json.loads(m["blocks"]) if m["blocks"] else None,
+                operation={
+                    "kind": "handoff",
+                    "status": "expired" if m["action_status"] == "offered" and not m["active_action_id"]
+                    else m["action_status"],
+                    "ticket_id": m["ticket_id"],
+                    **({"action_id": m["active_action_id"], **json.loads(m["active_payload"])}
+                       if m["active_action_id"] else {}),
+                }
+                if m["action_status"] else None,
             ) for m in msgs],
         )
 
@@ -357,6 +394,8 @@ class SqliteConversationRepository:
                     (response_id, conversation_id, next_seq + len(clean) - 1, outcome, now),
                 )
             _invalidate_legacy_state(conn, conversation_id, now)
+            if len(clean) == 2:
+                self._auto_title(conn, conversation_id, clean[0][1])
             return True
 
         return await self.db.transaction(write)
@@ -365,10 +404,14 @@ class SqliteConversationRepository:
         title = sanitize_replika(title) or DEFAULT_TITLE
 
         def update(conn):
-            return conn.execute(
+            row = conn.execute(
                 "UPDATE conversations SET title = ? WHERE id = ? AND owner_id = ? RETURNING updated_at",
                 (title, conversation_id, owner_id),
             ).fetchone()
+            if row is not None:
+                conn.execute("UPDATE conversation_names SET mode = 'fixed' WHERE conversation_id = ?",
+                             (conversation_id,))
+            return row
 
         row = await self.db.transaction(update)
         if row is None:
@@ -382,6 +425,47 @@ class SqliteConversationRepository:
             ).rowcount == 1
 
         return await self.db.transaction(remove)
+
+    @staticmethod
+    def _auto_title(conn, conversation_id: str, text: str | None) -> None:
+        title = " ".join(sanitize_context_text(text or "", 2000).split())[:70].rstrip()
+        if title and conn.execute(
+            "UPDATE conversation_names SET mode = 'fixed' WHERE conversation_id = ? AND mode = 'pending'",
+            (conversation_id,),
+        ).rowcount:
+            conn.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
+
+    @staticmethod
+    def _session_current(conn, session_id: str, owner_id: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM sessions WHERE id = ? AND owner_id = ? AND access_expires_at > ?",
+            (session_id, owner_id, time.time()),
+        ).fetchone() is not None
+
+    async def claim_handoff(self, owner_id: str, session_id: str, conversation_id: str, action_id: str):
+        def claim(conn):
+            row = conn.execute(
+                "SELECT a.*, s.revision AS current_revision FROM handoff_actions a"
+                " JOIN conversations c ON c.id = a.conversation_id"
+                " JOIN conversation_states s ON s.conversation_id = c.id"
+                " WHERE a.id = ? AND a.conversation_id = ? AND c.owner_id = ? AND a.session_id = ?",
+                (action_id, conversation_id, owner_id, session_id),
+            ).fetchone()
+            if row is None or not self._session_current(conn, session_id, owner_id):
+                return None
+            if row["status"] != "offered":
+                return {"status": row["status"], "ticket_id": row["ticket_id"]}
+            if row["revision"] != row["current_revision"]:
+                return {"status": "expired", "ticket_id": None}
+            conn.execute("UPDATE handoff_actions SET status = 'sending' WHERE id = ?", (action_id,))
+            return {"payload": json.loads(row["payload"])}
+        return await self.db.transaction(claim)
+
+    async def finish_handoff(self, action_id: str, status: str, ticket_id: str | None):
+        await self.db.execute(
+            "UPDATE handoff_actions SET status = ?, ticket_id = ? WHERE id = ? AND status = 'sending'",
+            (status, ticket_id, action_id),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -419,8 +503,8 @@ async def create_conversation(request: Request, body: dict | None = None):
 
 @router.get("/{conversation_id}")
 async def get_conversation(conversation_id: str, request: Request):
-    owner_id = (await require_session(request)).owner_id
-    detail = await _repo(request).get(owner_id, conversation_id)
+    session = await require_session(request)
+    detail = await _repo(request).get(session.owner_id, conversation_id, session_id=session.id)
     if detail is None:
         # Чужой и неизвестный ID неразличимы для клиента.
         raise HTTPException(status_code=404, detail="Диалог не найден")
