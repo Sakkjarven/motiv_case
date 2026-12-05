@@ -191,6 +191,13 @@ async def handle(msg: ChatIn, bearer: str):
         yield {"type": "handoff", "summary": "Обращение требует оператора. Текущий баланс: " + balance,
                "question": _text(conversations.sanitize_replika(text), 500), "checked": ["Профиль текущего абонента"], "intent": "operator_requested"}
         return
+    if re.fullmatch(r"\s*(?:здравствуйте|здравствуй|привет|доброе утро|добрый день|добрый вечер|доброй ночи)[\s!.,?]*", text, re.I):
+        yield message("Здравствуйте! Чем могу помочь? Выберите действие или напишите свой вопрос.", [
+            {"kind": "reply", "label": "Проверить интернет", "text": "Не работает интернет"},
+            {"kind": "reply", "label": "Проблема со связью", "text": "Нет сети"},
+            {"kind": "reply", "label": "Разобрать списание", "text": "За что списали деньги"},
+        ])
+        return
     last_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
     if CONNECTION_QUESTION in last_assistant and not re.search(
         r"тариф|баланс|списан|пополн|роуминг|гигабайт", text, re.I

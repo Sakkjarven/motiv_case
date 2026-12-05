@@ -16,6 +16,18 @@ from test_billing_domain import profile, offer
 
 
 class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_greeting_offers_help_without_hiding_explicit_request(self):
+        for greeting in ("Здравствуйте", "Привет!", "Доброе утро"):
+            _, events, calls = await self.request({"message": greeting}, profile())
+            self.assertEqual(calls, [])
+            self.assertIn("Здравствуйте!", events[-1]["text"])
+            self.assertIn("Чем могу помочь?", events[-1]["text"])
+            self.assertEqual([b["label"] for b in events[-1]["buttons"]],
+                             ["Проверить интернет", "Проблема со связью", "Разобрать списание"])
+        _, events, calls = await self.request({"message": "Здравствуйте, проверь баланс"}, profile())
+        self.assertEqual(calls, ["GET /profile"])
+        self.assertTrue(any(e.get("type") == "card" for e in events))
+
     async def test_yesterday_uses_local_midnight_and_never_falls_back_to_recent_charges(self):
         # 00:05 on December 5 locally, still December 4 in UTC.
         now = datetime(2026, 12, 4, 19, 5, tzinfo=timezone.utc)
