@@ -1,6 +1,6 @@
 # Задачи для GitHub
 
-Коды в заголовках совпадают с задачами в GitHub. У пяти владельцев отдельные ветки. Приёмка бизнес-сценариев опирается на архитектуру, а приёмка интерфейса — на девять макетов. [GitHub Issues](https://github.com/Sakkjarven/motiv_case/issues) · [Контракт чата](contracts/chat-v1.md) · [Архитектура](ARCHITECTURE.md) · [Макеты](mockups/README.md)
+Коды в заголовках совпадают с задачами в GitHub. У пяти владельцев отдельные ветки. Приёмка бизнес-сценариев опирается на архитектуру, а приёмка интерфейса — на девять макетов. [GitHub Issues](https://github.com/Sakkjarven/motiv_case/issues) · [Контракт чата](contracts/chat-v1.md) · [Архитектура](ARCHITECTURE.md) · [Макеты](mockups/README.md) · [Матрица сценариев](research/SCENARIOS.md)
 
 | Роль | Ветка | Issues |
 |---|---|---|
@@ -10,7 +10,7 @@
 | React WebView | [`codex/frontend-chat`](https://github.com/Sakkjarven/motiv_case/tree/codex/frontend-chat) | [FE-1 #9](https://github.com/Sakkjarven/motiv_case/issues/9), [FE-2 #10](https://github.com/Sakkjarven/motiv_case/issues/10), [FE-3 #11](https://github.com/Sakkjarven/motiv_case/issues/11), [FE-4 #12](https://github.com/Sakkjarven/motiv_case/issues/12) |
 | Модель и оценка | [`codex/model-eval`](https://github.com/Sakkjarven/motiv_case/tree/codex/model-eval) | [ME-1 #13](https://github.com/Sakkjarven/motiv_case/issues/13), [ME-2 #14](https://github.com/Sakkjarven/motiv_case/issues/14), [ME-3 #15](https://github.com/Sakkjarven/motiv_case/issues/15) |
 
-В первый час владельцы сверяют формат запросов, события SSE и интерфейсы адаптеров. Дальше каждый поток работает на своих фикстурах. Первая общая сборка к H6 должна показать путь от реплики до причины 3 и точной суммы. К H12 соединяем P0-потоки, к H18 фиксируем состав демо. H обозначает час от старта.
+В первый час владельцы сверяют формат запросов, события SSE и интерфейсы адаптеров. Дальше каждый поток работает на своих фикстурах. Первая общая сборка к H6 должна показать путь от реплики до причины 3 и точной суммы. К H12 соединяем P0-потоки, к H18 фиксируем состав демо. H обозначает час от старта. К H18 техлид сверяет M01–M06 и S01–S08. Ядро покрывает I01–I10, владелец модели размечает R01–R15 и проверяет устойчивость на D01–D09.
 
 ## `codex/integration-release`
 
