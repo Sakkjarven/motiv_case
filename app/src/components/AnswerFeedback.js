@@ -15,13 +15,13 @@ function Thumb({ down }) {
   </svg>;
 }
 
-export default function AnswerFeedback({ conversationId, responseId, initial, onSaved, onSessionExpired }) {
+export default function AnswerFeedback({ conversationId, responseId, initial, onSaved }) {
   const [saved, setSaved] = useState(initial || null);
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState(initial?.reason || null);
   const [comment, setComment] = useState(initial?.comment || '');
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
+  const [selected, setSelected] = useState(initial?.rating || null);
   const request = useRef(null);
   useEffect(() => () => request.current?.abort(), []);
 
@@ -29,19 +29,20 @@ export default function AnswerFeedback({ conversationId, responseId, initial, on
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setPending(true); setError('');
+    setSelected(rating);
+    setPending(true);
+    if (!details) setEditing(rating === 'dislike');
+    if (rating === 'like') { setReason(null); setComment(''); }
     try {
       const result = await rateResponse(conversationId, responseId, {
         rating, reason: details ? reason : null, comment: details ? comment : '',
       }, controller.signal);
       if (controller.signal.aborted) return;
-      setSaved(result); onSaved?.(result);
-      setEditing(rating === 'dislike' && !details);
-      if (rating === 'like') { setReason(null); setComment(''); }
-    } catch (e) {
-      if (controller.signal.aborted || e.name === 'AbortError') return;
-      if (e.status === 401) onSessionExpired?.();
-      else setError('Оценка не сохранилась. Попробуйте ещё раз.');
+      setSaved(result);
+      onSaved?.(result);
+      if (details) setEditing(false);
+    } catch {
+      // Keep the selected icon and any draft comment available after a failed save.
     } finally {
       if (!controller.signal.aborted) setPending(false);
       if (request.current === controller) request.current = null;
@@ -51,12 +52,14 @@ export default function AnswerFeedback({ conversationId, responseId, initial, on
   return <div className="answer-feedback" aria-label="Оценка ответа">
     <div className="answer-feedback-votes">
       <button type="button" title="Хороший ответ" aria-label="Хороший ответ"
-        aria-pressed={saved?.rating === 'like'} disabled={pending}
-        onClick={() => { if (saved?.rating !== 'like') save('like'); }}><Thumb /></button>
+        aria-pressed={selected === 'like'} disabled={pending}
+        onClick={() => { if (selected !== 'like' || saved?.rating !== 'like') save('like'); }}><Thumb /></button>
       <button type="button" title="Плохой ответ" aria-label="Плохой ответ"
-        aria-pressed={saved?.rating === 'dislike'} disabled={pending}
-        onClick={() => saved?.rating === 'dislike' ? setEditing(!editing) : save('dislike')}><Thumb down /></button>
-      <span className="answer-feedback-status" role="status">{pending ? 'Сохраняю…' : saved ? 'Спасибо за оценку' : ''}</span>
+        aria-pressed={selected === 'dislike'} disabled={pending}
+        onClick={() => selected === 'dislike' && saved?.rating === 'dislike'
+          ? setEditing(!editing)
+          : save('dislike')}><Thumb down /></button>
+      <span className="answer-feedback-status" role="status">{pending ? 'Сохраняю…' : saved?.rating === selected && selected ? 'Спасибо за оценку' : ''}</span>
     </div>
     {editing && <form className="answer-feedback-details" onSubmit={(e) => { e.preventDefault(); save('dislike', true); }}>
       <span>Что улучшить? Необязательно</span>
@@ -68,6 +71,5 @@ export default function AnswerFeedback({ conversationId, responseId, initial, on
       <div className="answer-feedback-footer"><button type="submit" disabled={pending}>Отправить</button>
         <button type="button" disabled={pending} onClick={() => setEditing(false)}>Закрыть</button></div>
     </form>}
-    {error && <span className="form-err" role="alert">{error}</span>}
   </div>;
 }

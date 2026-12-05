@@ -134,7 +134,6 @@ export default function App() {
             setSessionError('');
             setScreen('home'); setAuthed(true);
           }} />}
-          {authed && chatPreview && <div className="app-preview-note">Предпросмотр · тестовые данные</div>}
 
           {authed && screen === 'home' && (
             <>

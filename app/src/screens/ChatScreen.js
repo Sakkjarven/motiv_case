@@ -313,7 +313,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       setQuestionContext('');
       send(b.text || b.label, undefined, '');
     }
-    else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции недоступны.' });
+    else if (chatPreview) push({ role: 'assistant', system: true, text: 'Операция сейчас недоступна.' });
     else if (b.kind === 'link') {
       const url = safeChatUrl(b.url);
       if (url) window.open(url, '_blank', 'noopener,noreferrer');
@@ -499,7 +499,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
                 {bubble}
                 {!m.system && !m.error && m.feedbackEligible && m.responseId && (
                   <AnswerFeedback key={m.responseId} conversationId={m.conversationId} responseId={m.responseId}
-                    initial={m.feedback} onSessionExpired={onSessionExpired}
+                    initial={m.feedback}
                     onSaved={(feedback) => patch(m.id, (item) => ({ ...item, feedback }))} />
                 )}
               </div>
@@ -519,9 +519,18 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       </div>
 
       <div className="inputbar">
-        <input ref={inputRef} aria-label="Сообщение" type="text" value={input} maxLength={2000}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && send()} placeholder="Задайте свой вопрос" />
+        <div className="chat-draft">
+          <div className="chat-draft-size" aria-hidden="true">{input}{'\u200b'}</div>
+          <textarea ref={inputRef} aria-label="Сообщение" enterKeyHint="send" rows={1} value={input} maxLength={2000}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
+            placeholder="Задайте свой вопрос" />
+        </div>
         <VoiceInput active={active} disabled={busy} onDraft={(spoken) => {
           setInput((value) => [value.trimEnd(), spoken].filter(Boolean).join(' ').slice(0, 2000));
           inputRef.current?.focus();

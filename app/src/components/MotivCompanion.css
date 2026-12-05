@@ -1,4 +1,20 @@
-.motiv-companion { position:absolute; right:18px; bottom:100px; width:76px; height:76px; z-index:5; }
+.motiv-companion {
+  position: absolute;
+  right: 18px;
+  bottom: 100px;
+  width: 76px;
+  height: 76px;
+  z-index: 5;
+  transform-origin: 60% 75%;
+  transition: opacity 180ms ease, transform 240ms cubic-bezier(.22, 1, .36, 1), visibility 0s;
+}
+.motiv-companion[data-hidden=true] {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(10px, 12px) scale(.72);
+  transition-delay: 0s, 0s, 240ms;
+}
 .companion-button { position:relative; display:block; padding:0; width:76px; height:76px; border:0; border-radius:50%; background:transparent; cursor:grab; touch-action:none; box-shadow:0 6px 24px #0008, 0 0 0 3px #f572192b; -webkit-tap-highlight-color:transparent; }
 .companion-button:focus-visible, .companion-hide:focus-visible, .companion-header-restore:focus-visible { outline:2px solid #fff; outline-offset:4px; }
 .companion-button:not(:disabled):active { transform:none; }

@@ -4,6 +4,7 @@
 .answer-feedback-votes button:hover { color:#eee; background:#ffffff0a; }
 .answer-feedback-votes button[aria-pressed=true] { color:#f37021; background:#f3702117; }
 .answer-feedback button:disabled { opacity:.5; cursor:wait; }
+.answer-feedback-votes button[aria-pressed=true]:disabled { opacity:1; }
 .answer-feedback-status { margin-left:6px; }
 .answer-feedback-details { max-width:330px; margin-top:8px; padding:14px; border:1px solid #3b3b3b; border-radius:15px; background:#222; display:flex; flex-direction:column; gap:12px; }
 .answer-feedback-reasons { display:flex; flex-wrap:wrap; gap:6px; }

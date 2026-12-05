@@ -115,15 +115,16 @@ export default function MotivCompanion({ inChat, onOpenChat, hidden, onHide }) {
     }
   }
 
-  if (hidden || inChat) return null;
+  if (inChat) return null;
 
   return (
     <div ref={node} className={'motiv-companion' + (dragging ? ' dragging' : '') + (position?.x < 150 ? ' near-left' : '')}
+      data-hidden={hidden} aria-hidden={hidden || undefined}
       style={position ? { left: position.x, top: position.y, right: 'auto', bottom: 'auto' } : undefined}>
       {bubble && <div className="companion-bubble">{phrases[phrase]}</div>}
       <button type="button" className="companion-hide" aria-label="Скрыть помощника"
-        onClick={onHide}>×</button>
-      <button type="button" className="companion-button" aria-label="Открыть чат с помощником МОТИВ"
+        disabled={hidden} onClick={onHide}>×</button>
+      <button type="button" className="companion-button" disabled={hidden} aria-label="Открыть чат с помощником МОТИВ"
         title="Нажмите, чтобы открыть чат. Перетащите, чтобы переместить."
         onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag}
         onPointerCancel={(event) => { moved.current = true; endDrag(event); }} onClick={open}>

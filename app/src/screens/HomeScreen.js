@@ -71,7 +71,7 @@ export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, o
             return <Usage key={u} value={p ? p.volume : '—'} unit={label} nominal={p ? p.nominal : null} />;
           })}
         </div>
-        <button type="button" className="t-services tariff-services-link" onClick={onOpenTariff}>Подключенные услуги{b.services ? ` · ${services.length}` : ''}
+        <button type="button" className="t-services tariff-services-link" onClick={onOpenTariff}>Подключённые услуги{b.services ? ` · ${services.length}` : ''}
           <svg viewBox="0 0 24 24" fill="none" stroke="#9a9a9a" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M9 6l6 6-6 6" />
           </svg>

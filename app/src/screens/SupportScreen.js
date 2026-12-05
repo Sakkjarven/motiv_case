@@ -14,14 +14,9 @@ export default function SupportScreen({ onOpenChat }) {
         <img className="qna-sticker" src={`${process.env.PUBLIC_URL}/qna-sticker.png`} alt="" />
       </div>
 
-      <button type="button" className="row support-chat-entry support-chat-ai" onClick={onOpenChat}>
-        <span className="row-ic ai-crystal-icon">
-          <img className="ai-motiv-logo" src={`${process.env.PUBLIC_URL}/assistent.jpg`} alt="" />
-        </span>
-        <span>
-          <strong className="row-tt">Чат с ассистентом</strong>
-          <span className="row-sub">Ответы на вопросы по сервисам и услугам Мотив</span>
-        </span>
+      <button type="button" className="row support-chat-entry" onClick={onOpenChat}>
+        <img className="support-chat-logo" src={`${process.env.PUBLIC_URL}/assistent.jpg`} alt="" />
+        <strong className="row-tt">Чат с ассистентом</strong>
       </button>
 
       <div className="row">
