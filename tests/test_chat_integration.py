@@ -16,6 +16,24 @@ from test_billing_domain import profile, offer
 
 
 class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_signal_checks_profile_directly_and_allows_switching_to_internet(self):
+        data = profile()
+        data["regional_restriction"] = True
+        _, events, calls = await self.request({"message": "Нет сети"}, data)
+        answer = next(event for event in events if event["type"] == "message")
+        self.assertIn("баланс 120,00 ₽", answer["text"])
+        self.assertIn("авиарежим", answer["text"])
+        self.assertNotIn(main.CONNECTION_QUESTION, answer["text"])
+        self.assertEqual(calls, ["GET /profile"])
+
+        _, events, calls = await self.request({
+            "message": "Не работает интернет",
+            "history": [{"role": "assistant", "content": main.CONNECTION_QUESTION}],
+        }, data)
+        answer = next(event for event in events if event["type"] == "message")
+        self.assertIn("белого списка", answer["text"])
+        self.assertEqual(calls, ["GET /profile"])
+
     async def test_stolen_phone_gets_relevant_operator_offer(self):
         _, events, calls = await self.request({"message": "Что мне делать, если украли телефон?"}, profile())
         answer = next(event for event in events if event["type"] == "message")
@@ -272,20 +290,41 @@ class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         await client.post("/api/session/login", json={"username": "03", "password": "test"}, headers=origin)
                         created = await client.post("/api/conversations", json={}, headers=origin)
                         conversation_id = created.json()["id"]
-                        first = await client.post("/api/chat", json={"message": "Нет сети", "conversation_id": conversation_id}, headers=origin)
+                        async def send(text):
+                            response = await client.post(
+                                "/api/chat", json={"message": text, "conversation_id": conversation_id}, headers=origin,
+                            )
+                            response.raise_for_status()
+                            return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+                        first = await client.post(
+                            "/api/chat",
+                            json={"message": "Я перезагрузила телефон, но сеть всё равно не работает",
+                                  "conversation_id": conversation_id},
+                            headers=origin,
+                        )
                         self.assertIn(main.CONNECTION_QUESTION, first.text)
                         await client.get(f"/api/conversations/{conversation_id}")
-                        second = await client.post("/api/chat", json={"message": "нет сети, со вчера", "conversation_id": conversation_id}, headers=origin)
-                        events = [json.loads(line[6:]) for line in second.text.splitlines() if line.startswith("data: ")]
-                        self.assertNotIn(main.CONNECTION_QUESTION, second.text)
-                        answers = [event for event in events if event["type"] == "message"]
-                        self.assertIn("уточнение получил", answers[-1]["text"])
-                        self.assertIn("баланс 120,00 ₽", answers[-1]["text"])
-                        self.assertIn("авиарежим", answers[-1]["text"])
-                        self.assertIn("Проверить сигнал сети", answers[-1]["text"])
+                        events = await send("нет сети, со вчера")
+                        answer = next(event for event in events if event["type"] == "message")
+                        self.assertNotIn(main.CONNECTION_QUESTION, answer["text"])
+                        self.assertIn("баланс 120,00 ₽", answer["text"])
+                        self.assertIn("авиарежим", answer["text"])
+                        self.assertIn(main.CONNECTION_SIGNAL_NOTE, answer["text"])
                         self.assertEqual(len(reads), 2)
-                        self.assertEqual(answers[-1]["buttons"][0]["text"], "Соедините с оператором")
                         self.assertFalse(any(event["type"] == "handoff" for event in events))
+
+                        events = await send("Не помогло")
+                        answer = next(event for event in events if event["type"] == "message")
+                        self.assertIn(main.CONNECTION_OPERATOR_OFFER, answer["text"])
+                        self.assertEqual(answer["buttons"][0]["text"], "Соедините с оператором")
+                        self.assertEqual(len(reads), 3)
+                        self.assertFalse(any(event["type"] == "handoff" for event in events))
+
+                        events = await send(answer["buttons"][0]["text"])
+                        handoff = next(event for event in events if event["type"] == "handoff")
+                        self.assertIn("нет сети, со вчера", handoff["question"])
+                        self.assertEqual(len(reads), 4)
             finally:
                 database.close()
 

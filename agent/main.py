@@ -19,7 +19,7 @@ if __package__:
     from .db import Database
     from .sessions import SessionService, SessionStore
     from .stand_client import StandClient
-    from .intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
+    from .intent_classifier import BOUNDARY_TEXT, NO_SIGNAL, Classification, Intent, IntentClassifier, Scope
     from .read_policy import asks_for_external_subscriber, plan_reads
     from .stand_reads import StandProtocolError, is_bearer, open_stand_reads
     from .stand_reads import KnowledgeTopic, _validate_base_url
@@ -32,7 +32,7 @@ else:
     from db import Database
     from sessions import SessionService, SessionStore
     from stand_client import StandClient
-    from intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
+    from intent_classifier import BOUNDARY_TEXT, NO_SIGNAL, Classification, Intent, IntentClassifier, Scope
     from read_policy import asks_for_external_subscriber, plan_reads
     from stand_reads import StandProtocolError, is_bearer, open_stand_reads
     from stand_reads import KnowledgeTopic, _validate_base_url
@@ -54,6 +54,8 @@ FOREIGN_REPLY = "Я могу проверять данные только ном
 CLARIFY = "Уточните, что проверить: интернет, звонки, тариф, баланс или списания?"
 CONNECTION_QUESTION = ("Что именно происходит: нет сети, не проходят исходящие или входящие звонки? "
                        "Укажите место и когда началась проблема. Если нужна помощь специалиста, передам результаты проверки.")
+CONNECTION_SIGNAL_NOTE = "Сигнал телефона по данным номера определить нельзя."
+CONNECTION_OPERATOR_OFFER = "Проблема со связью сохраняется. Передать обращение оператору?"
 _DOC_URLS = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
 _MARKUP = str.maketrans("", "", "<>[]{}*_`“”")
 _DECIMAL = re.compile(r"-?\d{1,12}(?:[.,]\d{1,3})?")
@@ -213,15 +215,29 @@ async def handle(msg: ChatIn, bearer: str):
     last_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
     apn_failed = bool(re.search(r"\bне\s+помогл\w*\b", text, re.I) and
                       "Проверить результат настройки:" in last_assistant)
-    handoff_requested = apn_failed or bool(re.search(
-        r"соедините.*оператор|нужен оператор|верн\w*.*(?:деньг|плат[её]ж)|перенести номер"
+    connection_question = CONNECTION_QUESTION in last_assistant
+    connection_advice = CONNECTION_SIGNAL_NOTE in last_assistant or (
+        "Проверить сигнал сети по этим данным не могу." in last_assistant
+    )
+    connection_pending = connection_advice or CONNECTION_OPERATOR_OFFER in last_assistant
+    connection_unresolved = connection_pending and bool(re.fullmatch(
+        r"\s*(?:(?:авиарежим\s+)?не\s+помогл\w*|(?:после авиарежима\s+)?сеть\s+не\s+появилась"
+        r"|(?:вс[её]\s+ещ[её]\s+)?нет\s+сети|(?:вс[её]\s+ещ[её]\s+)?не\s+работает)[\s!?.]*",
+        text, re.I,
+    ))
+    operator_requested = bool(re.search(
+        r"соедините.*оператор|нужен оператор"
         r"|^\s*(?:оператор|специалист)[\s!?.]*$",
         text, re.I,
+    ))
+    handoff_requested = apn_failed or operator_requested or bool(re.search(
+        r"верн\w*.*(?:деньг|плат[её]ж)|перенести номер", text, re.I,
     ))
     if handoff_requested:
         yield {"type": "status", "label": "Подготавливаю данные для оператора"}
         async with open_stand_reads(STAND_URL, bearer) as stand:
-            facts = extract_billing(await stand.read_profile())
+            profile = await stand.read_profile()
+        facts = extract_billing(profile)
         balance = format_money(facts.balance_kopecks) if facts.balance_kopecks is not None else "не подтверждён"
         summary = "Обращение требует оператора. Текущий баланс: " + balance
         checked = ["Профиль текущего абонента"]
@@ -230,6 +246,14 @@ async def handle(msg: ChatIn, bearer: str):
             question = "Интернет не работает. После проверки APN абонент сообщил, что проблема осталась."
             summary += ". После проверки APN проблема осталась по сообщению абонента."
             checked.append("Абонент сообщил о проверке APN")
+        elif operator_requested and (connection_question or connection_pending):
+            recent = [item.content for item in msg.history[-4:] if item.role == "user"]
+            reports = [_text(conversations.sanitize_replika(content), 180) for content in recent]
+            details = " / ".join(report for report in reports if report)
+            question = "Проблема с мобильной сетью или звонками."
+            if details:
+                question += " Со слов абонента: " + details
+            summary = "Проблема с мобильной сетью или звонками. " + _connection_facts(profile)
         yield {"type": "handoff", "summary": summary,
                "question": _text(conversations.sanitize_replika(question), 500), "checked": checked, "intent": "operator_requested"}
         return
@@ -239,17 +263,6 @@ async def handle(msg: ChatIn, bearer: str):
             {"kind": "reply", "label": "Проблема со связью", "text": "Нет сети"},
             {"kind": "reply", "label": "Разобрать списание", "text": "За что списали деньги"},
         ], outcome="needs_input")
-        return
-    if CONNECTION_QUESTION in last_assistant and not re.search(
-        r"тариф|баланс|списан|пополн|роуминг|гигабайт", text, re.I
-    ):
-        yield {"type": "status", "label": "Проверяю данные номера"}
-        async with open_stand_reads(STAND_URL, bearer) as stand:
-            profile = await stand.read_profile()
-        yield message("Спасибо, уточнение получил. " + _connection_facts(profile) +
-                      " Проверить сигнал сети по этим данным не могу. "
-                      "Попробуйте включить и выключить авиарежим. Если сеть не появится, передам вопрос оператору.",
-                      [operator_button()], outcome="needs_input")
         return
     if re.fullmatch(r"\s*(?:интернет|инет)\s*[?!.]*", text, re.I):
         yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?", outcome="needs_input")
@@ -276,7 +289,15 @@ async def handle(msg: ChatIn, bearer: str):
                      "Остатки ГБ, минут и SMS": "Сколько осталось ГБ, минут и SMS",
                      "Добавить интернет": "Подключить пакет интернета",
                      "Управление роумингом": "Подключить услугу Роуминг"}.get(text, text)
-    result = await classifier.classify(classify_text, [item.model_dump() for item in msg.history], msg.topic)
+    connection_detail = connection_question and bool(re.fullmatch(
+        r"\s*(?:(?:со\s+)?вчера|сегодня|с\s+утра|(?:только\s+)?(?:входящие|исходящие)"
+        r"(?:\s+звонки)?)[\s!?.]*",
+        text, re.I,
+    ))
+    if msg.topic is None and (connection_unresolved or connection_detail):
+        result = Classification(Scope.MOTIV, (Intent.NO_CONNECTION,))
+    else:
+        result = await classifier.classify(classify_text, [item.model_dump() for item in msg.history], msg.topic)
     if result.scope is Scope.OFF_TOPIC:
         yield {"type": "message", "text": BOUNDARY_TEXT, "outcome": "off_topic"}
         return
@@ -352,8 +373,18 @@ async def handle(msg: ChatIn, bearer: str):
                 yield payment_event(profile)
                 sent = True
             if Intent.NO_CONNECTION in result.intents and not internet:
-                yield message(_connection_facts(profile) + " " + CONNECTION_QUESTION,
-                              [operator_button()], outcome="needs_input")
+                answer = _connection_facts(profile)
+                buttons = [operator_button()]
+                if connection_unresolved:
+                    answer += " " + CONNECTION_OPERATOR_OFFER
+                elif connection_question or re.search(NO_SIGNAL, text, re.I):
+                    answer += " " + CONNECTION_SIGNAL_NOTE
+                    answer += " Если ещё не пробовали, включите авиарежим на несколько секунд, затем выключите."
+                    buttons.insert(0, {"kind": "reply", "label": "Сеть не появилась",
+                                       "text": "После авиарежима сеть не появилась"})
+                else:
+                    answer += " " + CONNECTION_QUESTION
+                yield message(answer, buttons, outcome="needs_input")
                 sent = True
             rows = _profile_rows(profile, result.intents)
             if rows:
