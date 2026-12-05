@@ -179,6 +179,26 @@ def _input_text(msg: ChatIn) -> str:
     }[msg.topic]
 
 
+def _connection_facts(profile: dict) -> str:
+    facts = extract_billing(profile)
+    parts = []
+    if facts.balance_kopecks is not None:
+        parts.append("баланс " + format_money(facts.balance_kopecks))
+    billing = _object(profile.get("billing"))
+    services = _object(billing.get("services"))
+    entries = [item for key in ("service", "ownTariffService")
+               for item in (services.get(key) if isinstance(services.get(key), list) else [])
+               if isinstance(item, dict)]
+    for service_id, label in ((1, "исходящие звонки"), (1256, "входящие звонки")):
+        matches = [item["is_blocked"] for item in entries
+                   if item.get("id") == service_id and isinstance(item.get("is_blocked"), bool)]
+        if matches and len(set(matches)) == 1:
+            parts.append(label + (" ограничены" if matches[0] else " подключены"))
+    if not parts:
+        return "Не удалось получить данные о балансе и услугах звонков."
+    return "Проверил данные номера: " + "; ".join(parts) + "."
+
+
 async def handle(msg: ChatIn, bearer: str):
     text = _input_text(msg)
     if asks_for_external_subscriber(text):
@@ -223,8 +243,13 @@ async def handle(msg: ChatIn, bearer: str):
     if CONNECTION_QUESTION in last_assistant and not re.search(
         r"тариф|баланс|списан|пополн|роуминг|гигабайт", text, re.I
     ):
-        yield message("Спасибо, уточнение получил. По доступным данным не могу установить причину проблемы со связью. "
-                      "Передать обращение оператору?", [operator_button()], outcome="needs_input")
+        yield {"type": "status", "label": "Проверяю данные номера"}
+        async with open_stand_reads(STAND_URL, bearer) as stand:
+            profile = await stand.read_profile()
+        yield message("Спасибо, уточнение получил. " + _connection_facts(profile) +
+                      " Проверить сигнал сети по этим данным не могу. "
+                      "Попробуйте включить и выключить авиарежим. Если сеть не появится, передам вопрос оператору.",
+                      [operator_button()], outcome="needs_input")
         return
     if re.fullmatch(r"\s*(?:интернет|инет)\s*[?!.]*", text, re.I):
         yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?", outcome="needs_input")
@@ -318,7 +343,8 @@ async def handle(msg: ChatIn, bearer: str):
                 yield payment_event(profile)
                 sent = True
             if Intent.NO_CONNECTION in result.intents and not internet:
-                yield message(CONNECTION_QUESTION, [operator_button()], outcome="needs_input")
+                yield message(_connection_facts(profile) + " " + CONNECTION_QUESTION,
+                              [operator_button()], outcome="needs_input")
                 sent = True
             rows = _profile_rows(profile, result.intents)
             if rows:

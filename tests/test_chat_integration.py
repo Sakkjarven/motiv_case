@@ -234,6 +234,7 @@ class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 database.close()
 
     async def test_connection_clarification_does_not_repeat_after_reopening(self):
+        reads = []
         class Stand:
             async def token_password(self, username, password):
                 return SimpleNamespace(access_token="account-token", refresh_token=None, expires_in=600)
@@ -243,6 +244,7 @@ class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         class Reader:
             async def read_profile(self):
+                reads.append(True)
                 return profile()
 
         @asynccontextmanager
@@ -271,10 +273,25 @@ class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertNotIn(main.CONNECTION_QUESTION, second.text)
                         answers = [event for event in events if event["type"] == "message"]
                         self.assertIn("уточнение получил", answers[-1]["text"])
+                        self.assertIn("баланс 120,00 ₽", answers[-1]["text"])
+                        self.assertIn("авиарежим", answers[-1]["text"])
+                        self.assertIn("Проверить сигнал сети", answers[-1]["text"])
+                        self.assertEqual(len(reads), 2)
                         self.assertEqual(answers[-1]["buttons"][0]["text"], "Соедините с оператором")
                         self.assertFalse(any(event["type"] == "handoff" for event in events))
             finally:
                 database.close()
+
+    def test_connection_facts_only_include_confirmed_data(self):
+        data = profile()
+        data["billing"]["services"]["service"].extend([
+            {"id": 1, "is_blocked": False}, {"id": 1256, "is_blocked": True},
+        ])
+        text = main._connection_facts(data)
+        self.assertIn("исходящие звонки подключены", text)
+        self.assertIn("входящие звонки ограничены", text)
+        self.assertIn("баланс 120,00 ₽", text)
+        self.assertIn("Не удалось получить данные", main._connection_facts({}))
 
     async def test_store_session_bound_turn_with_live_profile_shape(self):
         class Stand:
