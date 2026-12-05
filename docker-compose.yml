@@ -13,7 +13,7 @@ services:
     ports: ["3000:80"]
 
   agent:   # замените своим агентом
-    build: ./agent-example
+    build: ./agent
     environment:
       STAND_URL: ${STAND_URL}
       # Ваша модель (организаторы модель не выдают) — задаётся в .env
