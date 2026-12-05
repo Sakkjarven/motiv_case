@@ -113,15 +113,12 @@ class ContextStub(SqliteConversationRepository):
             return None
         return self.states.get((owner_id, conversation_id), TurnContext())
 
-    async def append_dialog_turn(self, command):
+    async def append_dialog_turn(self, command, **transport):
         key = (command.owner_id, command.conversation_id)
         previous = self.states.get(key, TurnContext())
         if self.reject_save or command.revision != previous.revision:
             return False
-        saved = await self.append_turn(
-            *key, command.user_text, command.assistant_text,
-            response_id=command.response_id, outcome=command.outcome,
-        )
+        saved = await super().append_dialog_turn(command, **transport)
         if saved:
             self.states[key] = command.context
             self.commands.append(command)
@@ -341,9 +338,9 @@ async def test_apn_failure_offers_operator_and_explicit_request_reuses_real_chec
 
     trace.clear()
     accepted = await send(client, chat_id, "Передайте оператору")
-    assert [event["type"] for event in accepted] == ["status", "handoff", "completion"]
-    assert "APN" in accepted[1]["summary"]
-    assert accepted[1]["checked"] == ["Профиль текущего номера: Данные получены"]
+    assert [event["type"] for event in accepted] == ["status", "message", "handoff_offer", "completion"]
+    assert "APN" in accepted[2]["summary"]
+    assert accepted[2]["checked"] == ["Профиль текущего номера: Данные получены"]
     assert trace == ["status", "understanding", "answer"]
     assert rendered[-1].allow_handoff_summary
     assert repo.commands[-1].context.pending is None
@@ -373,7 +370,7 @@ async def test_bearer_only_handoff_requires_verified_stand_access(demo, monkeypa
     client.cookies.clear()
     headers = {"Authorization": "Bearer account-1"}
     response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
-    assert [event["type"] for event in events(response)] == ["status", "handoff"]
+    assert [event["type"] for event in events(response)] == ["status", "message"]
     assert trace.count("profile") == 1
 
     class RejectedReads:
@@ -404,7 +401,7 @@ async def test_confirmation_requires_pending_state_and_stale_turn_emits_only_err
     assert repo.commands[-1].context.pending.kind == "operator_confirmation"
     replies.append(OFF_TOPIC)
     confirmed = await send(client, chat_id, "Да")
-    assert confirmed[1]["type"] == "handoff"
+    assert confirmed[2]["type"] == "handoff_offer"
     await send(client, chat_id, "Перенести номер")
     await send(client, chat_id, "Не передавайте оператору")
     assert repo.commands[-1].context.pending is None

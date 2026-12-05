@@ -54,6 +54,23 @@ def test_refresh_with_csrf_returns_new_token(owner_a):
     assert r.json()["access_token"] == "tok-refreshed"
 
 
+def test_refresh_rejects_token_for_another_subscriber(owner_a, monkeypatch):
+    import asyncio
+
+    stand = owner_a.app.state.stand
+    foreign = asyncio.run(stand.token_password("9000000001", "motiv2026"))
+
+    async def refresh(_token):
+        return foreign
+
+    monkeypatch.setattr(stand, "token_refresh", refresh)
+    session_id = owner_a.cookies.get("motiv_session")
+    response = owner_a.post("/session/refresh", headers={"X-Session-Id": session_id})
+    assert response.status_code == 401
+    assert "tok-9000000001" not in response.text
+    assert owner_a.get("/session").status_code == 401
+
+
 def test_refresh_wrong_csrf_value_403(owner_a):
     r = owner_a.post("/session/refresh", headers={"X-Session-Id": "foreign-session"})
     assert r.status_code == 403

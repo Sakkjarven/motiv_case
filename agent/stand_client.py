@@ -127,6 +127,18 @@ class StandClient:
 
     # -- чтение стенда ---------------------------------------------------------
 
+    async def submit_handoff(self, access_token: str, payload: dict) -> str:
+        response = await self._request("POST", "/handoff", bearer=access_token, json=payload)
+        if not response.is_success:
+            self._raise_stand_error(response)
+        try:
+            ticket = response.json()["ticket_id"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise StandUnavailable() from exc
+        if type(ticket) not in (int, str) or not str(ticket).strip():
+            raise StandUnavailable()
+        return str(ticket).strip()[:128]
+
     async def get_profile(self, access_token: str) -> ProfileSnapshot:
         """GET /profile с Bearer текущего абонента -> типизированный снимок."""
         response = await self._request("GET", "/profile", bearer=access_token)

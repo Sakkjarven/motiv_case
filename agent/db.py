@@ -72,6 +72,28 @@ CREATE TABLE IF NOT EXISTS conversation_states (
     payload         TEXT NOT NULL,
     updated_at      REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS conversation_names (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('pending', 'fixed'))
+);
+CREATE TABLE IF NOT EXISTS response_display (
+    response_id TEXT PRIMARY KEY REFERENCES response_turns(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    request_id TEXT,
+    blocks TEXT NOT NULL,
+    UNIQUE (conversation_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS handoff_actions (
+    id TEXT PRIMARY KEY,
+    response_id TEXT NOT NULL UNIQUE REFERENCES response_turns(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offered',
+    ticket_id TEXT
+);
 """
 
 
@@ -92,6 +114,8 @@ class Database:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(_SCHEMA)
+            # Existing titles have no reliable provenance, including "Новый чат".
+            conn.execute("INSERT OR IGNORE INTO conversation_names SELECT id, 'fixed' FROM conversations")
             conn.commit()
             self._conn = conn
         return self._conn
