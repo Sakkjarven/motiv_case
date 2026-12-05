@@ -5,7 +5,7 @@
 | Папка | Что это |
 |---|---|
 | `app/` | Макет приложения Мотива (React): вход тестового абонента, главная с данными со стенда, чат. Чат умеет показывать шаги, карточки, кнопки и сам проводит подтверждение услуг кодом из SMS. **Агента в нём нет — его делаете вы.** |
-| `agent-example/` | Пример бэкенда агента (FastAPI): протокол, вызовы стенда и вашей модели. Кейс не решает и ответы модели **не проверяет**. |
+| `agent/` | Пример бэкенда агента (FastAPI): протокол, вызовы стенда и вашей модели. Кейс не решает и ответы модели **не проверяет**. |
 | `docker-compose.yml` | Запуск приложения и агента одной командой. |
 
 Стенд (мок биллинга Мотива) развёрнут организаторами — адрес и доступ команды вы получите от них.
@@ -13,10 +13,17 @@
 
 ## Быстрый старт
 
-```bash
-cp .env.example .env        # впишите STAND_URL, CLIENT_ID, CLIENT_SECRET и свою модель (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL)
-docker compose up --build   # приложение: http://localhost:3000, агент: http://localhost:8000
+В корне проекта создай свой `.env` по образцу `.env.example`. Если `.env` уже есть, открой его. В PowerShell для первого запуска:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
+
+1. Впиши `CLIENT_ID` и `CLIENT_SECRET` команды для доступа к учебному стенду.
+2. Для облачной модели открой в Сбер Студии проект GigaChat API для физлица, перейди в «Настройка API» и нажми «Получить ключ». Скопируй значение «Ключ авторизации» в `LLM_API_KEY` целиком, без префикса `Basic`. Адрес и модель уже указаны в образце. Ключ хранится в локальном `.env`, который исключён из Git.
+3. Выполни `docker compose up -d --build` и открой [приложение](http://localhost:3000). Войди под тестовым номером `9000000001` с паролем `motiv2026`, затем задай вопрос в чате. Агент обращается к GigaChat через интернет с компьютера каждого участника.
+
+Если менялись только поля `LLM_*` в `.env`, примени их командой `docker compose up -d agent`.
 
 Без Docker: `cd app && npm ci && REACT_APP_STAND_URL=… REACT_APP_CLIENT_ID=… REACT_APP_CLIENT_SECRET=… REACT_APP_AGENT_URL=http://localhost:8000/chat npm start`.
 
@@ -148,18 +155,20 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -d grant_type=password -d username=900000000
 будет запускать модель у себя (данные абонентов не уходят в облако), кандидат — open-weights MoE вроде
 Qwen3.6-35B-A3B. Учитывайте это в экономике.
 
-В примере агента модель задаётся тремя переменными в `.env`:
+Три поля в `.env` задают подключение:
 
-```
-LLM_BASE_URL=https://<адрес API вашей модели>/v1
-LLM_API_KEY=<ключ, если нужен>
-LLM_MODEL=<имя модели>
-```
+| Провайдер | `LLM_BASE_URL` | `LLM_API_KEY` | `LLM_MODEL` |
+|---|---|---|---|
+| GigaChat для физлиц | `https://api.giga.chat/v1` | Ключ авторизации из Сбер Студии | `GigaChat-2` |
+| Ollama на компьютере с Docker Desktop | `http://host.docker.internal:11434/v1` | Оставить пустым | Имя из `ollama list`, например `qwen2.5-coder:7b` |
+| Другой OpenAI-совместимый API | Базовый URL провайдера | API-ключ провайдера, если требуется | ID модели у провайдера |
 
-```python
-from openai import OpenAI
-client = OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
-client.chat.completions.create(model=LLM_MODEL, messages=[...])
+Для адреса GigaChat агент автоматически обменивает ключ на 30-минутный токен со scope `GIGACHAT_API_PERS` и обновляет его при необходимости. Контейнер содержит корневой сертификат НУЦ Минцифры для HTTPS-запросов к Сберу. [Авторизация GigaChat](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/gigachat-api) · [Сертификаты](https://developers.sber.ru/docs/ru/gigachat/certificates).
+
+Чтобы проверить только модель из запущенного контейнера:
+
+```bash
+docker compose exec agent python -c "import asyncio; from model_client import llm; print(asyncio.run(llm([dict(role='user',content='Ответь словом привет')])))"
 ```
 
 Модель может ответить плохо: китайский текст посреди русского, обрыв на полуслове, зацикливание, пустой ответ,
