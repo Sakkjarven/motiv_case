@@ -29,7 +29,7 @@ ActionId = Literal["apn", "tethering", "package_exhausted", "package_remaining",
 Outcome = Literal["answered", "needs_input", "off_topic", "handoff", "error"]
 PendingKind = Literal[
     "symptom", "destination", "apn_result", "airplane_mode_result", "operator_confirmation",
-    "service_choice", "service_catalog", "topic", "other", "sim_cooldown", "call_details",
+    "service_choice", "service_catalog", "topic", "other", "sim_cooldown", "call_details", "payment_goal",
 ]
 
 
@@ -49,16 +49,17 @@ class Slots(DialogModel):
     payment_goal: Literal["choose_amount", "calculate_amount", "refund"] | None = None
     package_exhausted: StrictBool | None = None
     service_view: Literal["managed", "paid_subscriptions", "tariff_included", "available_subscriptions"] | None = None
-    charge_scope: Literal["paid_subscriptions"] | None = None
+    charge_scope: Literal["paid_subscriptions", "scheduled", "allowance_fee"] | None = None
     cooldown_check: Literal["package_purchase", "sms_completed", "sms_link_unavailable"] | None = None
     resource: Literal["rutube"] | None = None
-    call_location: Literal["home", "work", "outdoors"] | None = None
+    call_location: Literal["home", "work", "outdoors", "everywhere"] | None = None
+    whitelist_query: Literal["availability", "timeline"] | None = None
 
     @model_serializer(mode="wrap")
     def serialize_slots(self, serialize):
         data = serialize(self)
         for key in ("device_topic", "payment_goal", "package_exhausted", "service_view", "charge_scope",
-                    "cooldown_check", "resource", "call_location"):
+                    "cooldown_check", "resource", "call_location", "whitelist_query"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -98,6 +99,7 @@ class Focus(DialogModel):
     id: Ref
     topic: Topic
     slots: Slots
+    intent: Intent | None = None
 
 
 class Pending(DialogModel):
