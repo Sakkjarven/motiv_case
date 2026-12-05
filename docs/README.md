@@ -160,7 +160,6 @@ Qwen3.6-35B-A3B. Учитывайте это в экономике.
 | Провайдер | `LLM_BASE_URL` | `LLM_API_KEY` | `LLM_MODEL` |
 |---|---|---|---|
 | GigaChat для физлиц | `https://api.giga.chat/v1` | Ключ авторизации из Сбер Студии | `GigaChat-2` |
-| Ollama на компьютере с Docker Desktop | `http://host.docker.internal:11434/v1` | Оставить пустым | Имя из `ollama list`, например `qwen2.5-coder:7b` |
 | Другой OpenAI-совместимый API | Базовый URL провайдера | API-ключ провайдера, если требуется | ID модели у провайдера |
 
 Для адреса GigaChat агент автоматически обменивает ключ на 30-минутный токен со scope `GIGACHAT_API_PERS` и обновляет его при необходимости. Контейнер содержит корневой сертификат НУЦ Минцифры для HTTPS-запросов к Сберу. [Авторизация GigaChat](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/gigachat-api) · [Сертификаты](https://developers.sber.ru/docs/ru/gigachat/certificates).
