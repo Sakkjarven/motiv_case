@@ -536,9 +536,10 @@ async def _dialog_stream(body, request, authorization, session, context, respons
         user_text = clean_turn_text(raw_text, context)
         turn = TurnInput(text=user_text, menu_topic=body.topic, context=context)
         ports = request.app.state.dialog_ports or _production_dialog_ports()
+        read_stand = request.app.state.dialog_reads or open_stand_reads
         result = await run_turn(
             turn, ports=ports,
-            open_reads=lambda: open_stand_reads(STAND_URL, authorization),
+            open_reads=lambda: read_stand(STAND_URL, authorization),
             trusted_context=conversation_id is not None,
             authenticated_session=session is not None,
         )
@@ -667,6 +668,7 @@ def create_app(
     cookie_secure: bool | None = None,
     *,
     dialog_ports: DialogPorts | None = None,
+    dialog_reads=None,
 ) -> FastAPI:
     app = FastAPI(title="Агент МОТИВ")
     app.add_middleware(
@@ -689,6 +691,7 @@ def create_app(
     app.state.conversations = conversations.SqliteConversationRepository(db)
     app.state.feedback = feedback.SqliteFeedbackRepository(db)
     app.state.dialog_ports = dialog_ports
+    app.state.dialog_reads = dialog_reads
     app.state.dialog_v2 = dialog_ports is not None or os.getenv("CHAT_DIALOG_V2") == "1"
     app.state.allowed_origins = ORIGINS
     app.state.cookie_secure = (

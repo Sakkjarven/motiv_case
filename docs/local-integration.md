@@ -1,5 +1,16 @@
 # Локальная интеграция frontend и backend
 
+## Деморежим на порту 3000
+
+Из корня репозитория запустите команды в окружении с Python 3.12 и Node.js с npm.
+
+```sh
+python -m pip install -r agent/requirements.txt
+python -m scripts.run_demo
+```
+
+Откройте приложение по адресу `http://localhost:3000`. Выберите тестовый номер `9000000001` или `9000000003` и нажмите «Войти». Пароль уже заполнен. Чат V2 использует тестовые профили и резервные формулировки. Код для проверки кнопок услуг — `123456`.
+
 ## Сборка `codex/integration-release`
 
 Эта ветка включает `codex/local-chat-integration` и `codex/stand-session`.
