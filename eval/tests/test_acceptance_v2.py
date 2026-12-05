@@ -13,6 +13,7 @@ import importlib
 import json
 import os
 import re
+import time
 import unittest
 from datetime import datetime, timezone
 
@@ -175,7 +176,7 @@ class ComposerPortTests(unittest.IsolatedAsyncioTestCase):
         else:
             async def model(_messages, **_kwargs):
                 return Completion(draft.model_dump_json(), "fixture", 1.0, None)
-        return await answer_composer.compose_answer(request, model=model, deadline=10.0)
+        return await answer_composer.compose_answer(request, model=model, deadline=time.monotonic() + 10.0)
 
     async def test_two_valid_drafts_render_differently_with_same_facts(self):
         data = scenario("A14")
@@ -236,7 +237,7 @@ class UnderstandingPortTests(unittest.IsolatedAsyncioTestCase):
             context=TurnContext(),
             menu_topic=scenario_data["turns"][index].get("menu_topic"),
         )
-        return await dialog_turn.understand(turn, model=model, deadline=10.0)
+        return await dialog_turn.understand(turn, model=model, deadline=time.monotonic() + 10.0)
 
     async def test_each_turn_matches_the_expected_understanding(self):
         for item in SCENARIOS:
@@ -255,7 +256,7 @@ class UnderstandingPortTests(unittest.IsolatedAsyncioTestCase):
             return Completion("not json", "fixture", 1.0, None)
 
         result = await dialog_turn.understand(
-            TurnInput(text="Проверь баланс", context=TurnContext()), model=model, deadline=10.0,
+            TurnInput(text="Проверь баланс", context=TurnContext()), model=model, deadline=time.monotonic() + 10.0,
         )
         self.assertIsInstance(result, Understanding)
         self.assertEqual(result.scope, "motiv")
