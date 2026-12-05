@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,6 +16,70 @@ from test_billing_domain import profile, offer
 
 
 class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_greeting_offers_help_without_hiding_explicit_request(self):
+        for greeting in ("Здравствуйте", "Привет!", "Доброе утро"):
+            _, events, calls = await self.request({"message": greeting}, profile())
+            self.assertEqual(calls, [])
+            self.assertIn("Здравствуйте!", events[-1]["text"])
+            self.assertIn("Чем могу помочь?", events[-1]["text"])
+            self.assertEqual([b["label"] for b in events[-1]["buttons"]],
+                             ["Проверить интернет", "Проблема со связью", "Разобрать списание"])
+        _, events, calls = await self.request({"message": "Здравствуйте, проверь баланс"}, profile())
+        self.assertEqual(calls, ["GET /profile"])
+        self.assertTrue(any(e.get("type") == "card" for e in events))
+
+    async def test_yesterday_uses_local_midnight_and_never_falls_back_to_recent_charges(self):
+        # 00:05 on December 5 locally, still December 4 in UTC.
+        now = datetime(2026, 12, 4, 19, 5, tzinfo=timezone.utc)
+        p = profile()
+        p['detalization'] = {'operations': [
+            {'type': 'call', 'price': 13, 'date': stamp}
+            for stamp in ('2026-12-03T23:59:59', '2026-12-04T00:00:00',
+                          '2026-12-04T23:59:59', '2026-12-05T00:00:00')
+        ]}
+        with patch('agent.chat_scenarios.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda tz: now.astimezone(tz)
+            body = {'message': 'За что списали вчера?'}
+            _, events, calls = await self.request(body, p)
+            self.assertEqual(calls, ['GET /profile'])
+            answers = [e['text'] for e in events if e['type'] == 'message']
+            self.assertEqual(answers, ['04.12.2026 23:59 · Звонок · 13,00 ₽.',
+                                       '04.12.2026 00:00 · Звонок · 13,00 ₽.'])
+            p['detalization']['operations'] = p['detalization']['operations'][::3]
+            _, events, _ = await self.request(body, p)
+            self.assertEqual(events[-1]['text'], 'В доступной детализации нет списаний за 04.12.2026.')
+            del p['detalization']
+            _, events, _ = await self.request(body, p)
+            self.assertIn('Проверить списания за 04.12.2026 не удалось', events[-1]['text'])
+
+    async def test_tariff_question_includes_actual_fee(self):
+        data = json.loads((Path(__file__).parents[1] / 'agent/tests/fixtures/profile_restriction.json').read_text('utf8'))
+        for fee, expected in [('313', '313,00 ₽'), ('0', '0,00 ₽'), (None, 'Нет данных')]:
+            data['roaming']['tariff']['constructor']['abon'] = fee
+            _, events, calls = await self.request({'message': 'Сколько стоит мой тариф?'}, data)
+            self.assertEqual(calls, ['GET /profile'])
+            rows = {r['label']: r['value'] for r in events[-1]['rows']}
+            self.assertEqual(rows, {'Тариф': 'Свой тариф Свердловская', 'Абонплата': expected})
+
+    async def test_distinct_answers_on_same_restricted_profile(self):
+        data = json.loads((Path(__file__).parents[1] / 'agent/tests/fixtures/profile_restriction.json').read_text('utf8'))
+        for query, answer, expected_calls in [
+            ('Не работает интернет', 'ограничен доступ', ['GET /profile']),
+            ('Медленно работает интернет', 'Какие сайты', ['GET /profile']),
+            ('Сколько осталось интернета?', 'Остаток', ['GET /profile']),
+            ('Как раздать интернет?', 'инструкции', ['GET /kb/search']),
+            ('Интернет', 'хотите узнать', []),
+            ('За что оплатили?', 'Свой тариф Свердловская', ['GET /profile']),
+            ('Последнее пополнение', 'пополнение в истории', ['GET /profile']),
+        ]:
+            with self.subTest(query=query):
+                _, events, calls = await self.request({'message': query}, data)
+                self.assertEqual(calls, expected_calls)
+                output = json.dumps(events, ensure_ascii=False)
+                self.assertIn(answer, output)
+                self.assertNotIn('…', output)
+                self.assertNotIn('...', output)
+
     async def request(self, body, data):
         calls = []
 
@@ -75,6 +140,93 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tariff_price_followup_and_topic_change(self):
+        class Stand:
+            async def token_password(self, username, password):
+                return SimpleNamespace(access_token="account-token", refresh_token=None, expires_in=600)
+            async def get_profile(self, token):
+                return SimpleNamespace(owner_id="account")
+
+        data = profile()
+        data["billing"]["tariff"] = {"tariffPlan": {"name": "Тестовый"}}
+        class Reader:
+            async def read_profile(self):
+                return data
+
+        @asynccontextmanager
+        async def open_reads(*_args):
+            yield Reader()
+
+        origin = {"Origin": "http://localhost:3000"}
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "chat.db")
+            app = main.create_app(stand=Stand(), db=database, cookie_secure=False)
+            try:
+                with patch.object(main, "open_stand_reads", open_reads), patch.object(
+                    main, "classifier", IntentClassifier(use_llm=False)
+                ):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+                        await client.post("/api/session/login", json={"username": "03", "password": "test"}, headers=origin)
+                        created = await client.post("/api/conversations", json={}, headers=origin)
+                        conversation_id = created.json()["id"]
+                        async def send(text):
+                            response = await client.post("/api/chat", json={"message": text, "conversation_id": conversation_id}, headers=origin)
+                            return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                        await send("Какой у меня тариф?")
+                        await client.get(f"/api/conversations/{conversation_id}")
+                        events = await send("а сколько он стоит")
+                        card = next(event for event in events if event["type"] == "card")
+                        self.assertEqual(card["title"], "Стоимость тарифа")
+                        self.assertIn({"label": "Абонплата", "value": "313,00 ₽"}, card["rows"])
+                        events = await send("Проверь баланс")
+                        self.assertIn("Баланс", json.dumps(events, ensure_ascii=False))
+                        events = await send("а сколько он стоит?")
+                        self.assertIn("Уточните, стоимость чего", events[-1]["text"])
+            finally:
+                database.close()
+
+    async def test_connection_clarification_does_not_repeat_after_reopening(self):
+        class Stand:
+            async def token_password(self, username, password):
+                return SimpleNamespace(access_token="account-token", refresh_token=None, expires_in=600)
+
+            async def get_profile(self, token):
+                return SimpleNamespace(owner_id="account")
+
+        class Reader:
+            async def read_profile(self):
+                return profile()
+
+        @asynccontextmanager
+        async def open_reads(*_args):
+            yield Reader()
+
+        origin = {"Origin": "http://localhost:3000"}
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "chat.db")
+            app = main.create_app(stand=Stand(), db=database, cookie_secure=False)
+            try:
+                with patch.object(main, "open_stand_reads", open_reads), patch.object(
+                    main, "classifier", IntentClassifier(use_llm=False)
+                ):
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+                    ) as client:
+                        await client.post("/api/session/login", json={"username": "03", "password": "test"}, headers=origin)
+                        created = await client.post("/api/conversations", json={}, headers=origin)
+                        conversation_id = created.json()["id"]
+                        first = await client.post("/api/chat", json={"message": "Нет сети", "conversation_id": conversation_id}, headers=origin)
+                        self.assertIn(main.CONNECTION_QUESTION, first.text)
+                        await client.get(f"/api/conversations/{conversation_id}")
+                        second = await client.post("/api/chat", json={"message": "нет сети, со вчера", "conversation_id": conversation_id}, headers=origin)
+                        events = [json.loads(line[6:]) for line in second.text.splitlines() if line.startswith("data: ")]
+                        self.assertNotIn(main.CONNECTION_QUESTION, second.text)
+                        self.assertIn("уточнение получил", events[-1]["text"])
+                        self.assertEqual(events[-1]["buttons"][0]["text"], "Соедините с оператором")
+                        self.assertFalse(any(event["type"] == "handoff" for event in events))
+            finally:
+                database.close()
+
     async def test_store_session_bound_turn_with_live_profile_shape(self):
         class Stand:
             async def token_password(self, username, password):

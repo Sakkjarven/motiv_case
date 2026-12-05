@@ -132,6 +132,41 @@ class ExtractionTests(unittest.TestCase):
 
 
 class DiagnosisTests(unittest.TestCase):
+    def test_partial_service_lists_preserve_positive_cooldown_evidence(self):
+        for key, other, sid in [("service", "ownTariffService", 2207),
+                                ("ownTariffService", "service", 2208)]:
+            p = profile()
+            add_service(p, sid, key)
+            del p["billing"]["services"][other]
+            p["billing"]["resourcePack"][0]["volume"] = 0
+            with self.subTest(key=key):
+                facts = extract_billing(p)
+                self.assertIsNone(facts.active_service_ids)
+                self.assertEqual(diagnose_internet(facts).cause, C.SIM_COOLDOWN)
+                p["regional_restriction"] = True
+                self.assertEqual(diagnose_internet(extract_billing(p)).cause, C.REGIONAL_RESTRICTION)
+                p["regional_restriction"] = False
+                p["billing"]["services"][key][-1]["is_blocked"] = True
+                self.assertEqual(diagnose_internet(extract_billing(p)).missing, ("active_service_ids",))
+
+    def test_unidentified_pack_cannot_trigger_payment_for_zero_gb(self):
+        p = profile()
+        p["roaming"]["status_id"] = 3
+        packs = p["billing"]["resourcePack"]
+        packs[0]["volume"] = 0
+        packs.append({"unit_name": "МБ", "volume": 512})
+        result = diagnose_internet(extract_billing(p))
+        self.assertEqual(result.missing, ("internet_gb",))
+        self.assertIsNone(result.payable_topup_kopecks)
+
+    def test_pack_unit_case_and_spacing_do_not_change_total(self):
+        p = profile()
+        p["billing"]["resourcePack"] = [
+            {"unit_name": "Гб", "volume": 0}, {"unit_name": " ГБ ", "volume": ".25"},
+            {"unit_name": "Мин", "volume": 10}, {"unit_name": "SMS", "volume": 5},
+        ]
+        self.assertEqual(extract_billing(p).internet_gb, Decimal(".25"))
+
     def test_priority_for_every_pair_of_causes(self):
         def enable(p, cause):
             if cause == 1:
