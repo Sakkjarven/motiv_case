@@ -31,7 +31,7 @@ _RESULT_TOPICS = {"apn_result": {"internet"}, "airplane_mode_result": {"calls", 
 
 
 def _charge_subjects(request: TopicRequest, context: TurnContext) -> set[str]:
-    if not request.refers_to or request.slots.day or request.slots.charge_ordinal:
+    if not request.refers_to or request.slots.day or request.slots.charge_month or request.slots.charge_ordinal:
         return set()
     if request.topic != "charges" and request.topic not in _GENERIC_TOPICS:
         return set()
@@ -90,12 +90,16 @@ def _resolve_request(request: TopicRequest, context: TurnContext, act: str) -> T
         for field in ("destination", "service_name", "aspect", "symptom"):
             if getattr(slots, field) is None:
                 setattr(slots, field, getattr(focus.slots, field))
-        if topic == "charges" and (request.intent != Intent.CHARGE_DATE or request.refers_to == focus.id):
+        if topic == "charges" and request.intent != Intent.CHARGE_DATE and slots.charge_month is None:
             if slots.day is None and slots.charge_ordinal is None:
                 slots.day = focus.slots.day
+                slots.charge_month = focus.slots.charge_month
+                slots.charge_year = focus.slots.charge_year
                 slots.charge_ordinal = focus.slots.charge_ordinal
             elif slots.day is None and request.refers_to == focus.id and act == "followup":
                 slots.day = focus.slots.day
+                slots.charge_month = focus.slots.charge_month
+                slots.charge_year = focus.slots.charge_year
 
     if topic == "internet" and slots.symptom in {"no_network", "outgoing", "incoming"}:
         topic = "connection" if slots.symptom == "no_network" else "calls"

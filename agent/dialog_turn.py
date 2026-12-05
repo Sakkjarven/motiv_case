@@ -123,6 +123,14 @@ CHARGE_SELECTORS = {
     "day": {"today": r"\bсегодня\b", "yesterday": r"\bвчера\w*\b"},
     "charge_ordinal": {"last": r"\bпоследн\w*\b", "previous": r"\bпредпоследн\w*\b"},
 }
+MONTH_FORMS = (
+    r"январ[ьяе]", r"феврал[ьяе]", r"март[ае]?", r"апрел[ьяе]", r"ма[йяе]", r"июн[ьяе]",
+    r"июл[ьяе]", r"август[ае]?", r"сентябр[ьяе]", r"октябр[ьяе]", r"ноябр[ьяе]", r"декабр[ьяе]",
+)
+CHARGE_MONTH = re.compile(r"\b(?P<preposition>за|в|на)\s+(?P<month>" + "|".join(MONTH_FORMS)
+                          + r")\b(?:\s+(?P<year>[1-9]\d{3})\b)?")
+CURRENT_MONTH = re.compile(r"\b(?:в|на)\s+(?:этом|текущем)\s+месяц\w*\b")
+CHARGE_WORDS = re.compile(r"\b(?:списа|операци|абон\s*плат)\w*")
 TOPIC_CHOICES = {
     "internet": r"инет\w*|интернет\w*",
     "connection": r"связ\w*|сет\w*",
@@ -140,6 +148,9 @@ EXTRA_INTENTS = {
         r"\b(?:балик|бала{2,}нс)\b|\bбаланс\b(?:\s*[?!.]*$)|\b(?:какой|а что с)\s+(?:у меня\s+)?баланс\b",
     ),
     Intent.INTERNET_DOWN: re.compile(r"\b(?:инет|инета|интернета)\s+нет\b"),
+    Intent.SLOW_INTERNET: re.compile(
+        r"\b(?:интернет|инет|сайт\w*)\b.{0,45}\b(?:долго груз\w*|груз\w* по минут\w*|еле открыва\w*)\b",
+    ),
     Intent.DEVICE_SETTINGS: re.compile(r"\b(?:раздача|настро\w*\s+раздач\w*)\b"),
     Intent.DISPUTE_CHARGE: re.compile(
         r"\bпредпоследн\w*\s+(?:платн\w*\s+)?списани\w*"
@@ -267,7 +278,7 @@ def _reported_result(text: str, step: str | None) -> str | None:
     return None
 
 
-def _slots(**updates: str | bool | None) -> Slots:
+def _slots(**updates: str | bool | int | None) -> Slots:
     return Slots.model_validate(dict.fromkeys(Slots.model_fields) | updates)
 
 
@@ -278,6 +289,14 @@ def _request(intent: Intent, text: str, *, refers_to: str | None = None) -> Topi
             field: next((value for value, pattern in options.items() if re.search(pattern, text)), None)
             for field, options in CHARGE_SELECTORS.items()
         })
+        if month := CHARGE_MONTH.search(text):
+            slots.charge_month = next(index for index, pattern in enumerate(MONTH_FORMS, 1)
+                                      if re.fullmatch(pattern, month["month"]))
+            slots.charge_year = int(month["year"]) if month["year"] else None
+            slots.day = None
+        elif CURRENT_MONTH.search(text):
+            slots.charge_month = "current"
+            slots.day = None
     topic = INTENT_TOPIC[intent]
     if intent == Intent.NO_CONNECTION:
         if re.search(NO_SIGNAL, text, re.I):
@@ -338,6 +357,11 @@ def _local_requests(text: str) -> list[TopicRequest]:
             match = rule.search(clause)
             if match:
                 hits[intent] = min(match.start(), hits.get(intent, len(clause)))
+        month = CHARGE_MONTH.search(clause)
+        if CHARGE_WORDS.search(clause) and (month or CURRENT_MONTH.search(clause)):
+            if Intent.CHARGE_DATE not in hits or (month and month["preposition"] == "за"):
+                hits.pop(Intent.CHARGE_DATE, None)
+                hits.setdefault(Intent.DISPUTE_CHARGE, 0)
         if OPERATOR_ONLY.search(clause):
             hits.pop(Intent.DISPUTE_CHARGE, None)
             if REFUND.search(clause):
@@ -531,6 +555,12 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         if focus.topic == "charges" and re.fullmatch(r"(?:а\s+)?(?:(?:пред)?последн\w*|вчера|сегодня)", short):
             followup = _request(Intent.DISPUTE_CHARGE, text, refers_to=focus.id)
             return Understanding(scope="motiv", act="followup", requests=[followup])
+        if focus.topic == "charges" and not requests and (CHARGE_MONTH.search(short) or CURRENT_MONTH.search(short)):
+            intent = focus.intent if focus.intent == Intent.CHARGE_DATE else Intent.DISPUTE_CHARGE
+            if (month := CHARGE_MONTH.search(short)) and month["preposition"] == "за":
+                intent = Intent.DISPUTE_CHARGE
+            return Understanding(scope="motiv", act="followup",
+                                 requests=[_request(intent, text, refers_to=focus.id)])
         if not requests and RELATIVE.fullmatch(short) and not turn.context.related:
             followup = _request(TOPIC_INTENT[focus.topic], text, refers_to=focus.id)
             if focus.topic == "tariff" and short.endswith("когда"):
@@ -661,7 +691,7 @@ def _same_request(left: TopicRequest, right: TopicRequest) -> bool:
             return False
     fields = ("charge_ordinal", "day", "service_name", "aspect", "symptom", "device_topic",
               "payment_goal", "package_exhausted", "service_view", "charge_scope", "cooldown_check",
-              "whitelist_query", "resource", "call_location")
+              "whitelist_query", "resource", "call_location", "charge_month", "charge_year")
     for key in fields:
         a, b = getattr(left.slots, key), getattr(right.slots, key)
         if a is not None and b is not None and _normalized(str(a)) != _normalized(str(b)):
@@ -704,14 +734,15 @@ def _inherit(turn: TurnInput, understood: Understanding) -> Understanding:
                                           exclude_none=True)
             if candidate.slots.whitelist_query:
                 slots.pop("symptom", None)
-            if candidate.topic == "charges" and refers_to and refers_to.startswith("charge."):
-                slots.pop("day", None)
-                slots.pop("charge_ordinal", None)
+            if candidate.topic == "charges" and (
+                candidate.slots.day is not None or candidate.slots.charge_month is not None
+                or refers_to and refers_to.startswith("charge.")
+            ):
+                for field in ("day", "charge_ordinal", "charge_month", "charge_year"):
+                    slots.pop(field, None)
             if slots.get("service_name") == "белый список" and not candidate.slots.whitelist_query:
                 slots.pop("service_name")
                 slots.pop("device_topic", None)
-            if candidate.slots.day is not None and candidate.slots.charge_ordinal is None:
-                slots.pop("charge_ordinal", None)
             slots.update(candidate.slots.model_dump(exclude_none=True))
             candidate = candidate.model_copy(update={"slots": _slots(**slots), "refers_to": refers_to or focus.id})
         requests.append(candidate)
@@ -765,6 +796,10 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
     if not local.requests and proposed.scope == "off_topic":
         return local if TELECOM.search(short) else proposed
     candidates = proposed.requests
+    explicit_periods = [item for item in local.requests if item.topic == "charges" and item.slots.charge_month]
+    if explicit_periods:
+        candidates = [item for item in candidates if item.topic != "charges"
+                      or any(_same_request(known, item) for known in explicit_periods)]
     if any(item.slots.cooldown_check for item in local.requests):
         candidates = [item for item in candidates if item.topic not in {"device", "services", "internet"}]
     if any(item.slots.service_view == "tariff_included" for item in local.requests) and not any(
@@ -967,7 +1002,7 @@ def _next_context(
         request = understood.requests[0]
         different_subject = focus and any(
             getattr(focus.slots, key) != getattr(request.slots, key)
-            for key in ("day", "charge_ordinal", "destination", "service_name", "service_view")
+            for key in ("day", "charge_ordinal", "charge_month", "charge_year", "destination", "service_name", "service_view")
         )
         if focus is None or focus.topic != request.topic or different_subject:
             continued_apn = current.pending and current.pending.kind == "apn_result" and request.slots.step_result
@@ -1032,7 +1067,7 @@ def _focus_for(request: TopicRequest, current: TurnContext, *, previous: Focus |
     linked = next((item for item in (current.focus, *current.related)
                    if item and item.topic == request.topic and item.id == request.refers_to
                    and all(getattr(item.slots, key) == getattr(request.slots, key)
-                           for key in ("day", "charge_ordinal", "destination", "service_name"))), None)
+                           for key in ("day", "charge_ordinal", "charge_month", "charge_year", "destination", "service_name"))), None)
     return Focus(id=(previous or linked).id if previous or linked else _new_context_id(),
                  topic=request.topic, intent=request.intent,
                  slots=request.slots.model_copy(update={"step_result": None, "cooldown_check": None}))
@@ -1050,8 +1085,54 @@ def _which_question(topics: list[Topic]) -> str:
     return "О каком вопросе речь: " + ", ".join(names[:-1]) + " или " + names[-1] + "?"
 
 
+def _essential_facts(understood: Understanding, evidence: EvidenceBundle) -> set[str]:
+    topics = {item.topic for item in understood.requests}
+    ids = {fact.id for fact in evidence.facts}
+    essential = set()
+    if "tariff" in topics:
+        essential.update({"tariff_name", "subscription_fee"})
+    if "balance" in topics:
+        essential.add("balance")
+    if "internet" in topics:
+        essential.update({"internet_diagnosis", "rutube_availability"})
+        if any(item.intent == Intent.PACKAGE_LIMIT for item in understood.requests):
+            essential.add("internet_gb")
+    if topics & {"calls", "connection"}:
+        essential.update({"incoming_calls", "outgoing_calls"})
+    if "services" in topics:
+        for prefix in ("paid_subscription_", "tariff_included_", "catalog_service_"):
+            if selected := next((fact.id for fact in evidence.facts if fact.id.startswith(prefix)), None):
+                essential.add(selected)
+        essential.update(fact.id for fact in evidence.facts if fact.kind == "service_price"
+                         and fact.id.startswith("service_") and not (topics & {"internet", "charges"}))
+    if "payment" in topics or evidence.next_step and evidence.next_step.kind == "offer_topup":
+        essential.add("minimum_payment" if "minimum_payment" in ids else "minimum_topup")
+    if "roaming" in topics:
+        essential.update(fact.id for fact in evidence.facts if fact.kind == "kb_number")
+    if "charges" in topics:
+        essential.update({"next_charge_date", "next_charge_month_status"})
+        statuses = {fact.id for fact in evidence.facts if fact.id.startswith("charge_status_")}
+        essential.update(statuses)
+        if charges := [fact for fact in evidence.facts if fact.kind == "charge_amount"]:
+            subject = charges[0].subject_ref
+            essential.update(fact.id for fact in evidence.facts if fact.subject_ref == subject
+                             and fact.kind in {"charge_amount", "charge_label"})
+        if not statuses:
+            essential.update(fact.id for fact in evidence.facts if fact.id.startswith("charge_period_"))
+    return essential & ids
+
+
+def _fact_sentence(fact: Fact) -> str:
+    value = fact.display_value.rstrip(".")
+    if fact.id == "tariff_name":
+        return f"Ваш тариф — «{value}»."
+    if fact.id in {"internet_diagnosis", "next_charge_month_status"} or fact.id.startswith("charge_status_"):
+        return f"{value}."
+    return f"{fact.label} — {value}."
+
+
 def _fallback_text(turn: TurnInput, understood: Understanding, evidence: EvidenceBundle,
-                   step: ServerStep | None, handoff: bool) -> str:
+                   step: ServerStep | None, handoff: bool, *, essential: set[str] | frozenset[str] = frozenset()) -> str:
     if handoff and not (evidence.facts or evidence.events):
         return "Подготовил обращение для оператора."
     if understood.scope == "off_topic":
@@ -1070,13 +1151,14 @@ def _fallback_text(turn: TurnInput, understood: Understanding, evidence: Evidenc
         return "Хорошо, что связь восстановилась. Если понадобится помощь, напишите."
     if not understood.requests and step is None:
         return "Хорошо. Если захотите вернуться к вопросу, напишите."
-    parts = list(dict.fromkeys(event["text"] for event in evidence.events
-                              if event.get("type") == "message" and event.get("text")))
+    parts = [_fact_sentence(fact) for fact in evidence.facts if fact.id in essential]
+    parts.extend(event["text"] for event in evidence.events if event.get("type") == "message" and event.get("text"))
     rows = {(row.get("label"), row.get("value")) for event in evidence.events if event.get("type") == "card"
             for row in event.get("rows", ())}
     if not parts or len(understood.requests) > 1:
-        parts.extend(f"{fact.label}: {fact.display_value.rstrip('.')}." for fact in evidence.facts
-                     if (fact.label, fact.display_value) not in rows)
+        parts.extend(_fact_sentence(fact) for fact in evidence.facts
+                     if fact.id not in essential and (fact.label, fact.display_value) not in rows)
+    parts = list(dict.fromkeys(parts))
     if REFUND.search(_normalized(turn.text)) and any(item.topic == "services" for item in understood.requests):
         proposal = evidence.next_step
         if proposal and proposal.kind in {"ask", "offer_service"} and proposal.guidance not in parts:
@@ -1221,10 +1303,15 @@ async def run_turn(
 
     step = None if handoff or understood.scope == "off_topic" else _server_step(turn, understood, evidence)
     context = _next_context(turn, understood, evidence, step)
-    fallback = _fallback_text(turn, understood, evidence, step, handoff)
-    if understood.act == "social" or _declined_pending(turn) or (
+    essential = _essential_facts(understood, evidence)
+    fallback = _fallback_text(turn, understood, evidence, step, handoff, essential=essential)
+    fixed_fallback = (not essential and {
+        "profile_unavailable", "kb_unavailable", "charge_detail_unavailable", "kb_roaming_rate",
+        "service_catalog_incomplete", "tariff_included_incomplete", "service_action_unavailable", "next_charge_date",
+    }.intersection(evidence.missing))
+    if understood.act == "social" or _declined_pending(turn) or fixed_fallback or (
         step and (step.pending_kind in {"operator_confirmation", "payment_goal", "sim_cooldown", "apn_result"}
-                  or not understood.requests)
+                  or not understood.requests or step.detail.kind == "ask" and not essential)
     ) or any(item.slots.device_topic in {"apn", "tethering"} or item.slots.cooldown_check
              or item.slots.whitelist_query and step for item in understood.requests) or (
         step and evidence.next_step and evidence.next_step.kind == "advise" and APN.search(
@@ -1238,6 +1325,7 @@ async def run_turn(
             turn=turn.model_copy(update={"context": turn.context.model_copy(update={"checks": context.checks})}),
             understanding=understood, facts=evidence.facts, articles=evidence.articles,
             next_step=step.detail if step else None, fallback_text=fallback, allow_handoff_summary=handoff,
+            required_fact_ids=[fact.id for fact in evidence.facts if fact.id in essential],
         ), ports, deadline)
 
     if handoff:

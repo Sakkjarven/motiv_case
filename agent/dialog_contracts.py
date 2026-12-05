@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_serializer, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer, model_validator
 
 if __package__:
     from .intent_classifier import Intent
@@ -54,12 +54,14 @@ class Slots(DialogModel):
     resource: Literal["rutube"] | None = None
     call_location: Literal["home", "work", "outdoors", "everywhere"] | None = None
     whitelist_query: Literal["availability", "timeline"] | None = None
+    charge_month: Literal["current"] | Annotated[StrictInt, Field(ge=1, le=12)] | None = None
+    charge_year: Annotated[StrictInt, Field(ge=1, le=9999)] | None = None
 
     @model_serializer(mode="wrap")
     def serialize_slots(self, serialize):
         data = serialize(self)
         for key in ("device_topic", "payment_goal", "package_exhausted", "service_view", "charge_scope",
-                    "cooldown_check", "resource", "call_location", "whitelist_query"):
+                    "cooldown_check", "resource", "call_location", "whitelist_query", "charge_month", "charge_year"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -175,6 +177,7 @@ class AnswerInput(DialogModel):
     facts: list[Fact] = Field(default_factory=list)
     articles: list[ArticleExcerpt] = Field(default_factory=list, max_length=5)
     next_step: NextStep | None = None
+    required_fact_ids: list[Ref] = Field(default_factory=list)
     fallback_text: str = Field(min_length=1, max_length=1800)
     allow_handoff_summary: bool = False
 

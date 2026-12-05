@@ -4,9 +4,25 @@ Money is stored in integer kopecks. None means unavailable or invalid, never zer
 The stand adapter can call extract_billing() after authenticating the subscriber.
 """
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import re
 from typing import Any, Mapping
+
+
+BILLING_TZ = timezone(timedelta(hours=5))
+BILLING_MONTHS = (
+    "январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+)
+
+
+def billing_month(month: int | str, year: int | None, now: datetime, *, upcoming: bool = False) -> tuple[int, int]:
+    local = now.astimezone(BILLING_TZ)
+    if month == "current":
+        return local.year, local.month
+    if year is None:
+        year = local.year + int(month < local.month) if upcoming else local.year - int(month > local.month)
+    return year, month
 
 
 def decimal_value(value: Any) -> Decimal | None:

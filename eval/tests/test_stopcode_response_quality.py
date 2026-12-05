@@ -1,0 +1,157 @@
+"""Questions seen in the WebView, through the V2 route and the real evidence adapter."""
+
+import json
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+import pytest_asyncio
+
+from agent import main
+from agent.answer_composer import compose_answer
+from agent.chat_evidence import collect_evidence
+from agent.db import Database
+from agent.dialog_turn import DialogPorts
+from agent.model_client import Completion
+from agent.session_routes import COOKIE_NAME
+from agent.sessions import SessionStore
+from eval.acceptance import base_profile
+
+
+NOW = datetime(2026, 12, 6, 10, tzinfo=timezone.utc)
+ORIGIN = {"Origin": "http://localhost:3000"}
+GENERIC = "Я сверил данные по вашему запросу. Напишите, если нужна помощь."
+
+
+@pytest_asyncio.fixture
+async def chat(monkeypatch, tmp_path):
+    snapshot = base_profile()
+    snapshot["regional_restriction"] = True
+    snapshot["billing"]["tariff"] = {"tariffPlan": {"name": "Свой тариф Свердловская"}}
+    snapshot["roaming"]["charge_date"] = "2027-01-20"
+    snapshot["detalization"] = {"operations": [
+        {"type": "fee", "date": "2026-12-05T05:30:00", "name": "Последняя услуга", "price": "28"},
+        {"type": "fee", "date": "2026-11-18T10:00:00", "name": "Услуга в ноябре", "price": "15"},
+        {"type": "fee", "date": "2025-11-08T10:00:00", "name": "Услуга год назад", "price": "99"},
+    ]}
+    responses = []
+    calls = []
+
+    class Reads:
+        async def read_profile(self):
+            calls.append("profile")
+            return snapshot
+
+        async def search_evidence_kb(self, query):
+            calls.append((query.topic, query.destination, query.aspect))
+            return []
+
+    @asynccontextmanager
+    async def open_reads(_url, _bearer):
+        yield Reads()
+
+    async def model(messages, **_kwargs):
+        payload = json.loads(messages[-1]["content"])
+        if "allowed_intents" in payload:
+            calls.append("understanding")
+            draft = {"scope": "motiv", "act": "new_request", "requests": []}
+        else:
+            calls.append("draft")
+            draft = {"text": responses.pop(0) if responses else GENERIC, "article_ids": []}
+        return Completion(json.dumps(draft, ensure_ascii=False), "fixture", 0, None)
+
+    async def evidence(understanding, context, *, stand, now):
+        return await collect_evidence(understanding, context, stand=stand, now=NOW)
+
+    monkeypatch.setenv("CHAT_DIALOG_V2", "1")
+    monkeypatch.setattr(main, "open_stand_reads", open_reads)
+    database = Database(tmp_path / "accuracy.db")
+    owner = await SessionStore(database).create("subscriber", "fixture-token", None, 1000)
+    app = main.create_app(db=database, dialog_ports=DialogPorts(model, evidence, compose_answer), cookie_secure=False)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+                                     cookies={COOKIE_NAME: owner.id}, headers=ORIGIN) as client:
+            created = await client.post("/api/conversations", json={})
+            assert created.status_code == 200
+            conversation_id = created.json()["id"]
+
+            async def send(text):
+                calls.clear()
+                response = await client.post("/api/chat", json={"conversation_id": conversation_id, "message": text})
+                assert response.status_code == 200
+                events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                assert [events[0]["type"], events[-1]["type"]] == ["status", "completion"]
+                assert calls.count("profile") <= 1
+                assert calls.count("understanding") + calls.count("draft") <= 2
+                return events
+
+            yield send, responses, calls
+    finally:
+        database.close()
+
+
+def message(events):
+    return next(event["text"] for event in events if event["type"] == "message")
+
+
+def charge_amounts(events):
+    return [row["value"] for event in events if event["type"] == "card" for row in event["rows"]
+            if row["label"] == "Сумма списания"]
+
+
+@pytest.mark.asyncio
+async def test_tariff_rejects_empty_drafts_and_keeps_good_model_wording(chat):
+    send, responses, calls = chat
+    result = await send("Сколько стоит мой тариф?")
+    assert "Свой тариф Свердловская" in message(result) and "313,00 ₽" in message(result)
+    assert GENERIC not in message(result)
+    assert calls == ["understanding", "profile", "draft"]
+
+    responses.append("Абонплата — {{subscription_fee}}. Ваш тариф называется «{{tariff_name}}».")
+    result = await send("Сколько стоит мой тариф?")
+    assert message(result) == "Абонплата — 313,00 ₽. Ваш тариф называется «Свой тариф Свердловская»."
+
+
+@pytest.mark.asyncio
+async def test_mixed_request_keeps_diagnosis_and_tariff_in_the_same_reply(chat):
+    send, responses, _ = chat
+    responses.append("Проверка интернета показала следующее. {{internet_diagnosis}}")
+    result = await send("Не работает интернет и хочу узнать свой тариф")
+    text = message(result)
+    assert all(value in text for value in ("ограничение", "Свой тариф Свердловская", "313,00 ₽"))
+
+
+@pytest.mark.asyncio
+async def test_month_and_day_selectors_do_not_leak_into_each_other(chat):
+    send, _, _ = chat
+    november = await send("Покажи списания за ноябрь")
+    assert "ноябрь 2026 года" in message(november)
+    assert charge_amounts(november) == ["15,00 ₽"]
+    earlier = await send("А за ноябрь 2025?")
+    assert charge_amounts(earlier) == ["99,00 ₽"]
+    yesterday = await send("А вчера?")
+    assert charge_amounts(yesterday) == ["28,00 ₽"]
+    today = await send("Были ли сегодня списания?")
+    assert "нет платных списаний" in message(today)
+    assert not charge_amounts(today)
+
+
+@pytest.mark.asyncio
+async def test_billing_month_does_not_replace_the_next_charge_date(chat):
+    send, _, _ = chat
+    result = await send("Когда следующее списание в этом месяце?")
+    assert "20.01.2027" in message(result) and "за пределами запрошенного периода" in message(result)
+    next_charge = await send("Покажи следующее списание")
+    assert "20.01.2027" in message(next_charge)
+    assert "за пределами запрошенного периода" not in message(next_charge)
+
+
+@pytest.mark.asyncio
+async def test_roaming_followup_reports_unavailable_price_instead_of_generic_draft(chat):
+    send, _, calls = chat
+    assert "стран" in message(await send("Планирую путешествие"))
+    await send("В Турцию")
+    result = await send("А звонки сколько стоят?")
+    assert "Стоимость звонков" in message(result) and "не подтверждена" in message(result)
+    assert ("roaming", "Турция", "calls") in calls

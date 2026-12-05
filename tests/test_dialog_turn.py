@@ -423,7 +423,7 @@ async def test_composer_timeout_keeps_grounded_fallback(demo, monkeypatch):
     # Swap the composed result while leaving the first call and read adapters in the app.
     monkeypatch.setattr(main, "run_turn", _with_composer(main.run_turn, timeout))
     result = await send(client, chat_id, "Какой баланс?")
-    assert result[1]["text"] == "Результаты проверки в карточке."
+    assert result[1]["text"] == "Баланс — 120,00 ₽."
     assert result[2]["rows"][0]["value"] == "120,00 ₽"
     assert result[-1]["outcome"] == "answered"
 

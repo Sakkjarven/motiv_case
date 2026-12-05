@@ -10,14 +10,20 @@ from typing import Any
 if __package__:
     from .chat_scenarios import WHITELIST_URL, card, message, operator_button, reply, service_button
     from .dialog_contracts import Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
-    from .domain.billing import BillingFacts, ServiceOffer, extract_billing, format_money, kopecks, remaining_volume
+    from .domain.billing import (
+        BILLING_MONTHS, BILLING_TZ, BillingFacts, ServiceOffer, billing_month, extract_billing,
+        format_money, kopecks, remaining_volume,
+    )
     from .domain.internet import Diagnosis, InternetCause, ServiceProposal, calculate_topup, diagnose_internet
     from .intent_classifier import SECRETS, Intent
     from .redaction import sanitize_replika
 else:
     from chat_scenarios import WHITELIST_URL, card, message, operator_button, reply, service_button
     from dialog_contracts import Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
-    from domain.billing import BillingFacts, ServiceOffer, extract_billing, format_money, kopecks, remaining_volume
+    from domain.billing import (
+        BILLING_MONTHS, BILLING_TZ, BillingFacts, ServiceOffer, billing_month, extract_billing,
+        format_money, kopecks, remaining_volume,
+    )
     from domain.internet import Diagnosis, InternetCause, ServiceProposal, calculate_topup, diagnose_internet
     from intent_classifier import SECRETS, Intent
     from redaction import sanitize_replika
@@ -28,7 +34,7 @@ _CONNECTION_SYMPTOMS = {"no_network", "outgoing", "incoming"}
 _INTERNET_SYMPTOMS = {"internet_down", "slow"}
 _APN_GUIDANCE = "Проверьте настройки точки доступа APN. Сообщите, восстановился ли интернет."
 _SIGNAL_NOTE = "По профилю нельзя проверить сигнал телефона, скорость соединения или покрытие."
-_OPERATOR = "Если проблема осталась, предложите связаться с оператором."
+_OPERATOR = "Передать результаты проверки оператору?"
 _SIM_SMS = "Откройте ссылку для проверки SIM из SMS от МОТИВ."
 _UNSAFE_DISPLAY = re.compile(r"[<>`{}]|(?:\bwww\.|\bhttps?\s*:|\b[\w-]+\.(?:ru|рф|com|net|org)\b)", re.I)
 
@@ -122,14 +128,21 @@ def _subscription_status(result: EvidenceBundle, now: datetime, facts: BillingFa
     _check(result, "Статус списания абонплаты", value)
 
 
-def _charge_date(result: EvidenceBundle, now: datetime, profile: Mapping) -> None:
+def _charge_date(result: EvidenceBundle, now: datetime, profile: Mapping, request: TopicRequest | None = None) -> None:
     scheduled = _next_charge_date(profile)
-    if scheduled is None:
+    if scheduled is None or scheduled < now.astimezone(BILLING_TZ).date():
         result.missing.append("next_charge_date")
+        result.events.append(message("Актуальную дату следующего списания по профилю подтвердить не удалось."))
         return
     value = scheduled.strftime("%d.%m.%Y")
     _record(result, now, "next_charge_date", "date", "Следующее списание абонплаты", value, "tariff")
     _check(result, "Дата следующего списания абонплаты", value)
+    if request and request.slots.charge_month:
+        year, month = billing_month(request.slots.charge_month, request.slots.charge_year, now, upcoming=True)
+        if (scheduled.year, scheduled.month) != (year, month):
+            _record(result, now, "next_charge_month_status", "status", "Период запроса",
+                    f"Следующее списание по профилю за пределами запрошенного периода ({BILLING_MONTHS[month - 1]} {year} года).",
+                    "tariff")
 
 
 def _allowance(result: EvidenceBundle, now: datetime, fact_id: str, label: str,
@@ -649,7 +662,7 @@ def collect_profile_evidence(request: TopicRequest, context: TurnContext, *,
         if route == "balance":
             _balance(result, now, facts)
         elif route == "charge_date":
-            _charge_date(result, now, profile)
+            _charge_date(result, now, profile, request)
         elif route == "tariff":
             name = _display(_plan(profile).get("name") or _plan(profile).get("fullName"), 100)
             if name:

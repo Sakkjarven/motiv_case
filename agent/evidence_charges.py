@@ -5,25 +5,24 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
 if __package__:
     from .chat_scenarios import card
     from .dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest, TurnContext
-    from .domain.billing import extract_billing, format_money, kopecks
+    from .domain.billing import BILLING_MONTHS, BILLING_TZ, billing_month, extract_billing, format_money, kopecks
     from .redaction import sanitize_replika
 else:
     from chat_scenarios import card
     from dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest, TurnContext
-    from domain.billing import extract_billing, format_money, kopecks
+    from domain.billing import BILLING_MONTHS, BILLING_TZ, billing_month, extract_billing, format_money, kopecks
     from redaction import sanitize_replika
 
 
 # Stand timestamps without an offset are MOTIV local wall times. The profile
 # has a home region but no separate subscriber timezone field.
-_BILLING_TZ = timezone(timedelta(hours=5))
 _EXPENSE_TYPES = {"fee": "Начисление", "call": "Звонок", "sms": "SMS"}
 _CREDIT_TYPES = {"payment", "topup", "top_up", "credit", "refund"}
 _NON_POSTED = {"pending", "failed", "cancelled", "canceled"}
@@ -54,7 +53,7 @@ def _stamp(value: Any) -> datetime | None:
         return None
     try:
         stamp = datetime.fromisoformat(value)
-        return stamp.replace(tzinfo=_BILLING_TZ) if stamp.tzinfo is None else stamp.astimezone(_BILLING_TZ)
+        return stamp.replace(tzinfo=BILLING_TZ) if stamp.tzinfo is None else stamp.astimezone(BILLING_TZ)
     except (ValueError, OverflowError):
         return None
 
@@ -157,6 +156,10 @@ def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: dateti
                                                    for _, _, label, value in fields], buttons))
 
 
+def _within_period(stamp: datetime, day: date | None, month: tuple[int, int] | None) -> bool:
+    return (day is None or stamp.date() == day) and (month is None or (stamp.year, stamp.month) == month)
+
+
 def collect_charge_evidence(
     profile: Mapping[str, Any] | None, requests: Sequence[TopicRequest], now: datetime,
     context: TurnContext | None = None,
@@ -166,26 +169,34 @@ def collect_charge_evidence(
     if profile is None:
         return EvidenceBundle(missing=["charge_detail_unavailable"])
 
-    local_now = now.astimezone(_BILLING_TZ)
+    local_now = now.astimezone(BILLING_TZ)
     details = profile.get("detalization")
     operations = details.get("operations") if isinstance(details, Mapping) else None
     available = isinstance(operations, list)
     charges, uncertain = _read_charges(profile, details, operations, local_now) if available else ([], [])
     selectors = {}
     for request in requests:
-        day, ordinal = request.slots.day, request.slots.charge_ordinal
+        slots = request.slots
+        day, ordinal = slots.day, slots.charge_ordinal
+        month = billing_month(slots.charge_month, slots.charge_year, now) if slots.charge_month else None
         ref = request.refers_to
-        ref = ref if not day and not ordinal and ref and _OPERATION_REF.fullmatch(ref) else None
-        paid = request.slots.charge_scope == "paid_subscriptions"
+        ref = ref if not (day or month or ordinal) and ref and _OPERATION_REF.fullmatch(ref) else None
+        paid = slots.charge_scope == "paid_subscriptions"
         prior = _prior_subscription_ids(context, request) if paid else frozenset()
-        selectors[(day, ordinal or (None if day or ref else "last"), ref, paid, prior)] = None
+        selectors[(day, month, ordinal or (None if day or month or ref else "last"), ref, paid, prior)] = None
     bundle = EvidenceBundle()
     shown: set[int] = set()
-    reported_days: set[str] = set()
-    for day, ordinal, ref, paid, prior in selectors:
-        suffix = "_".join(part for part in (day, ordinal, ref, "subscriptions" if paid else None) if part)
+    reported_periods: set[str] = set()
+    for day, month, ordinal, ref, paid, prior in selectors:
         target = local_now.date() - timedelta(days=int(day == "yesterday")) if day else None
-        period = f" за {target:%d.%m.%Y}" if target else ""
+        period_key = day
+        period_name = target.strftime("%d.%m.%Y") if target else ""
+        if month:
+            year, number = month
+            period_key = f"{year}_{number:02d}"
+            period_name = f"{BILLING_MONTHS[number - 1]} {year} года"
+        suffix = "_".join(part for part in (period_key, ordinal, ref, "subscriptions" if paid else None) if part)
+        period = f" за {period_name}" if period_name else ""
         category = "Списания за платные подписки" if paid else "Платные списания"
         paid_ids = None
         catalog_incomplete = False
@@ -196,18 +207,18 @@ def collect_charge_evidence(
             catalog_incomplete = not prior and (not isinstance(raw_offers, list) or len(offers) != len(raw_offers))
             if catalog_incomplete and "paid_subscription_catalog_incomplete" not in bundle.missing:
                 bundle.missing.append("paid_subscription_catalog_incomplete")
-        if target and day not in reported_days:
-            bundle.facts.append(Fact(id=f"charge_period_{day}", kind="date", label="Проверяемая дата списаний",
-                                     display_value=f"{target:%d.%m.%Y}", source="regulation", as_of=now,
-                                     subject_ref=f"charge_period.{day}"))
-            reported_days.add(day)
+        if period_key and period_key not in reported_periods:
+            bundle.facts.append(Fact(id=f"charge_period_{period_key}", kind="date",
+                                     label="Проверяемый период списаний", display_value=period_name,
+                                     source="regulation", as_of=now, subject_ref=f"charge_period.{period_key}"))
+            reported_periods.add(period_key)
 
         selection = [(index, charge) for index, charge in enumerate(charges, 1)
                      if (paid_ids is None or charge.service_id in paid_ids)
-                     and (target is None or charge.stamp.date() == target)]
+                     and _within_period(charge.stamp, target, month)]
         incomplete = [(stamp, position) for stamp, position, service_id in uncertain
                       if (paid_ids is None or service_id is None or service_id in paid_ids)
-                      and (stamp is None or target is None or stamp.date() == target)]
+                      and (stamp is None or _within_period(stamp, target, month))]
         if ref:
             selection = [(index, charge) for index, charge in selection if charge.ref == ref]
         elif ordinal:
@@ -223,7 +234,7 @@ def collect_charge_evidence(
             shown_status = f"Показаны {_DAY_LIMIT} из {count} подтверждённых списаний."
             bundle.facts.append(Fact(id=f"charge_shown_{suffix}", kind="status", label="Объём выборки списаний",
                                      display_value=shown_status, source="profile", as_of=now,
-                                     subject_ref=f"charge_period.{day}"))
+                                     subject_ref=f"charge_period.{period_key}"))
             bundle.events.append(card(f"{category}{period}", [
                 {"label": "Подтверждено", "value": str(count)}, {"label": "Показано", "value": str(_DAY_LIMIT)},
             ]))
@@ -257,7 +268,8 @@ def collect_charge_evidence(
         if status:
             bundle.facts.append(Fact(id=f"charge_status_{suffix}", kind="status", label="Результат проверки списаний",
                                      display_value=status, source="profile", as_of=now,
-                                     subject_ref=ref or (f"charge_period.{day}" if day else f"charge_query.{suffix}")))
+                                     subject_ref=ref or (f"charge_period.{period_key}" if period_key
+                                                         else f"charge_query.{suffix}")))
         check = Check(label=f"{category}{period}", result=status or "Подтверждены операции по запросу.",
                       source="profile")
         if check not in bundle.checks:
