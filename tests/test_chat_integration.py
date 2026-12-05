@@ -140,6 +140,51 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tariff_price_followup_and_topic_change(self):
+        class Stand:
+            async def token_password(self, username, password):
+                return SimpleNamespace(access_token="account-token", refresh_token=None, expires_in=600)
+            async def get_profile(self, token):
+                return SimpleNamespace(owner_id="account")
+
+        data = profile()
+        data["billing"]["tariff"] = {"tariffPlan": {"name": "Тестовый"}}
+        class Reader:
+            async def read_profile(self):
+                return data
+
+        @asynccontextmanager
+        async def open_reads(*_args):
+            yield Reader()
+
+        origin = {"Origin": "http://localhost:3000"}
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "chat.db")
+            app = main.create_app(stand=Stand(), db=database, cookie_secure=False)
+            try:
+                with patch.object(main, "open_stand_reads", open_reads), patch.object(
+                    main, "classifier", IntentClassifier(use_llm=False)
+                ):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+                        await client.post("/api/session/login", json={"username": "03", "password": "test"}, headers=origin)
+                        created = await client.post("/api/conversations", json={}, headers=origin)
+                        conversation_id = created.json()["id"]
+                        async def send(text):
+                            response = await client.post("/api/chat", json={"message": text, "conversation_id": conversation_id}, headers=origin)
+                            return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                        await send("Какой у меня тариф?")
+                        await client.get(f"/api/conversations/{conversation_id}")
+                        events = await send("а сколько он стоит")
+                        card = next(event for event in events if event["type"] == "card")
+                        self.assertEqual(card["title"], "Стоимость тарифа")
+                        self.assertIn({"label": "Абонплата", "value": "313,00 ₽"}, card["rows"])
+                        events = await send("Проверь баланс")
+                        self.assertIn("Баланс", json.dumps(events, ensure_ascii=False))
+                        events = await send("а сколько он стоит?")
+                        self.assertIn("Уточните, стоимость чего", events[-1]["text"])
+            finally:
+                database.close()
+
     async def test_connection_clarification_does_not_repeat_after_reopening(self):
         class Stand:
             async def token_password(self, username, password):

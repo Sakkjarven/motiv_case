@@ -208,6 +208,22 @@ async def handle(msg: ChatIn, bearer: str):
     if re.fullmatch(r"\s*(?:интернет|инет)\s*[?!.]*", text, re.I):
         yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?")
         return
+    price_followup = re.fullmatch(
+        r"\s*(?:а\s+|и\s+)?(?:сколько\s+(?:(?:он|она|оно|это)\s+)?сто\w*|"
+        r"(?:какая|сколько)\s+(?:его|её|ее|у него|у неё|у нее)\s+(?:цена|стоимость|абонплата))\s*[?!.]*",
+        text, re.I,
+    )
+    if price_followup:
+        recent_user = next((item.content for item in reversed(msg.history) if item.role == "user"), "")
+        recent_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
+        if re.search(r"\bтариф\w*", recent_user, re.I) and re.search(r"(?:^|\n)Тариф:", recent_assistant):
+            async with open_stand_reads(STAND_URL, bearer) as stand:
+                profile = await stand.read_profile()
+            rows = _profile_rows(profile, (Intent.TARIFF_INFO,))
+            yield {"type": "card", "title": "Стоимость тарифа", "rows": rows}
+        else:
+            yield message("Уточните, стоимость чего вы хотите узнать: тарифа или услуги?")
+        return
     classify_text = {"Мой тариф и условия": "Какой у меня тариф", "Тариф": "Какой у меня тариф",
                      "Настроить интернет / раздачу: Настроить мобильный интернет": "Настройки APN",
                      "Закончились гигабайты": "Пакет исчерпан",
