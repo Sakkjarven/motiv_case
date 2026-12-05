@@ -16,6 +16,13 @@ from test_billing_domain import profile, offer
 
 
 class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stolen_phone_gets_relevant_operator_offer(self):
+        _, events, calls = await self.request({"message": "Что мне делать, если украли телефон?"}, profile())
+        answer = next(event for event in events if event["type"] == "message")
+        self.assertIn("заблокировать", answer["text"])
+        self.assertEqual(answer["buttons"][0]["text"], "Соедините с оператором")
+        self.assertEqual(calls, [])
+
     async def test_regional_restriction_explains_whitelist_and_links_to_official_page(self):
         data = profile()
         data["regional_restriction"] = True

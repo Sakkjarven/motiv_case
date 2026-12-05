@@ -49,7 +49,7 @@ RULES = {
     ),
     Intent.DISPUTE_CHARGE: r"\bза что\s+(?:(?:я|мы)\s+)?(?:оплат|платил|заплат)\w*|\b(?:какая|последняя) операция\b|\bпоследнее списание\b|\b(?:почему|за что|за какую|откуда)\b.{0,30}\b(?:списа|снял)\w*|\b(?:оспор\w*|верн\w*)\b.{0,22}\b(?:списа\w*|деньг\w*|платеж\w*)",
     Intent.PAYMENT_MISSING: r"\bпоследн\w* (?:платеж|пополнение)\b|\b(?:плат[её]ж\w*|пополн\w*|оплати\w*)\b.{0,55}\b(?:не\s+(?:приш|зачис|поступ)\w*|баланс\s+(?:тот же|не изменился))",
-    Intent.NUMBER_BLOCK: r"\b(?:заблокир|разблокир|блокиров)\w*.{0,26}\b(?:номер|сим|sim)\w*|\bпотерял\w*.{0,15}\b(?:сим|sim)\w*",
+    Intent.NUMBER_BLOCK: r"\b(?:заблокир|разблокир|блокиров)\w*.{0,26}\b(?:номер|сим|sim)\w*|\b(?:потерял\w*|украл\w*|потерян\w*)\b.{0,20}\b(?:сим|sim|телефон)\w*|\b(?:сим|sim|телефон)\w*.{0,20}\b(?:украл\w*|потерял\w*|потерян\w*)",
     Intent.SLOW_INTERNET: r"\b(?:медлен\w*|тормоз\w*)\b.{0,25}\b(?:инет|интернет)\w*|\b(?:инет|интернет)\w*\b.{0,22}\b(?:медлен\w*|еле\s+груз\w*|тормоз\w*)",
     Intent.CHANGE_TARIFF: r"\b(?:смени|меня(?:ть|й|ем)|поменя|выбра|измен)\w*.{0,18}\bтариф\w*|\bперейти\s+на\s+(?:другой|новый)\s+тариф\w*",
     Intent.DEACTIVATE_SERVICE: r"\b(?:отключ|убер|отмен)\w*.{0,24}\b(?:услуг|подписк|пакет|опци)\w*",
@@ -120,8 +120,13 @@ def _parse(reply: Completion, text: str) -> Classification:
     data = json.loads(fenced[1] if fenced else reply.text)
     if not isinstance(data, dict) or set(data) - {"scope", "intents", "service", "amount", "date"}:
         raise ValueError("invalid classification shape")
-    scope = Scope(data["scope"])
     raw = data["intents"]
+    # GigaChat sometimes repeats the single intent in scope. Accept only the
+    # unambiguous known-label form; all other unknown scopes remain invalid.
+    reported_scope = data["scope"]
+    if isinstance(raw, list) and len(raw) == 1 and reported_scope == raw[0] and reported_scope in Intent._value2member_map_:
+        reported_scope = Scope.MOTIV
+    scope = Scope(reported_scope)
     if not isinstance(raw, list) or len(raw) > 3 or (scope is not Scope.MOTIV and raw):
         raise ValueError("invalid intents")
     intents = tuple(dict.fromkeys(Intent(item) for item in raw))

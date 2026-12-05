@@ -281,6 +281,15 @@ async def handle(msg: ChatIn, bearer: str):
         yield {"type": "message", "text": BOUNDARY_TEXT, "outcome": "off_topic"}
         return
 
+    if result.intents == (Intent.NUMBER_BLOCK,):
+        yield message("Чтобы заблокировать или разблокировать номер, обратитесь к оператору. Передать обращение?",
+                      [operator_button()], outcome="needs_input")
+        return
+    if result.intents == (Intent.CHANGE_TARIFF,):
+        yield message("Помогу со сменой тарифа. Укажите, какой тариф вы хотите подключить, "
+                      "или обратитесь к оператору за подбором.", [operator_button()], outcome="needs_input")
+        return
+
     plan = plan_reads(result, text)
     direct_service = len(result.intents) == 1 and result.intents[0] in {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}
     list_services = bool(re.search(r"мои.*услуги|проверить платные подписки", text, re.I))

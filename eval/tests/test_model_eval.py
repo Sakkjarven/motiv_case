@@ -90,6 +90,18 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(result.model_attempted)
                 self.assertEqual(result.model_status, status)
 
+    async def test_provider_repeating_intent_in_scope_is_recognised(self):
+        async def predict(_):
+            return Completion('{"scope":"roaming","intents":["roaming"]}', "test", 0, None)
+        result = await IntentClassifier(predict).classify("Связь за границей")
+        self.assertEqual(result.scope, Scope.MOTIV)
+        self.assertEqual(result.intents, (Intent.ROAMING,))
+        self.assertEqual(result.model_status, "ok")
+
+    async def test_stolen_phone_is_a_number_block_request(self):
+        result = await IntentClassifier(use_llm=False).classify("Что мне делать, если украли телефон?")
+        self.assertEqual(result.intents, (Intent.NUMBER_BLOCK,))
+
     async def test_mixed_intents_are_not_collapsed_to_one(self):
         async def predict(_):
             return Completion('{"scope":"motiv","intents":["internet_down","dispute_charge"]}', "test", 1, None)
