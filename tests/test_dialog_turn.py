@@ -368,26 +368,14 @@ async def test_internet_advice_for_another_cause_does_not_open_apn_step(demo, mo
 
 
 @pytest.mark.asyncio
-async def test_bearer_only_handoff_requires_verified_stand_access(demo, monkeypatch):
+async def test_bearer_only_request_cannot_confirm_without_saved_context(demo):
     client, _, _, trace, _, _, _, _, _ = demo
     client.cookies.clear()
     headers = {"Authorization": "Bearer account-1"}
     response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
-    assert [event["type"] for event in events(response)] == ["status", "handoff"]
-    assert trace.count("profile") == 1
-
-    class RejectedReads:
-        async def read_profile(self):
-            response = httpx.Response(401, request=httpx.Request("GET", "http://localhost/profile"))
-            response.raise_for_status()
-
-    @asynccontextmanager
-    async def rejected(*_args):
-        yield RejectedReads()
-
-    monkeypatch.setattr(main, "open_stand_reads", rejected)
-    response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
-    assert [event["type"] for event in events(response)] == ["status", "error"]
+    assert [event["type"] for event in events(response)] == ["status", "message"]
+    assert "оператор" in events(response)[1]["text"]
+    assert "profile" not in trace
 
 
 @pytest.mark.asyncio
@@ -435,7 +423,7 @@ async def test_composer_timeout_keeps_grounded_fallback(demo, monkeypatch):
     # Swap the composed result while leaving the first call and read adapters in the app.
     monkeypatch.setattr(main, "run_turn", _with_composer(main.run_turn, timeout))
     result = await send(client, chat_id, "Какой баланс?")
-    assert "120,00 ₽" in result[1]["text"]
+    assert result[1]["text"] == "Результаты проверки в карточке."
     assert result[2]["rows"][0]["value"] == "120,00 ₽"
     assert result[-1]["outcome"] == "answered"
 
@@ -465,14 +453,16 @@ async def test_newer_saved_turn_prevents_slow_handoff_from_escaping(demo, monkey
             await release.wait()
         return result
 
+    offered = await send(client, chat_id, "Передайте оператору")
+    assert offered[-1]["outcome"] == "needs_input"
     monkeypatch.setattr(main, "run_turn", pause_before_save)
     async with asyncio.TaskGroup() as tasks:
-        slow = tasks.create_task(send(client, chat_id, "Передайте оператору"))
+        slow = tasks.create_task(send(client, chat_id, "Да"))
         await asyncio.wait_for(waiting.wait(), timeout=1)
         new = await send(client, chat_id, "Какой баланс?")
         release.set()
     assert [event["type"] for event in slow.result()] == ["status", "error"]
-    assert [command.response_id for command in repo.commands] == [new[-1]["response_id"]]
+    assert [command.response_id for command in repo.commands] == [offered[-1]["response_id"], new[-1]["response_id"]]
 
 
 def _with_composer(run, compose_answer):
