@@ -177,6 +177,25 @@ async def test_followup_matches_the_persisted_evidence_subject():
 
 
 @pytest.mark.asyncio
+async def test_followup_does_not_swap_a_specific_charge_for_another():
+    original = _fact("selected", "charge_amount", "Сумма списания", "3 ₽", subject_ref="charge.selected")
+    other = _fact("other", "charge_amount", "Сумма списания", "99 ₽", subject_ref="charge.other")
+    request = _tariff_request(
+        turn=TurnInput(text="Что это?", context=TurnContext(fact_refs=[original])),
+        understanding=Understanding(scope="motiv", act="followup", requests=[
+            TopicRequest(topic="charges", intent="dispute_charge", refers_to=original.subject_ref,
+                         slots=_slots(), needs_articles=False),
+        ]),
+        facts=[original, other],
+        fallback_text="Выбранное списание составило 3 ₽.",
+    )
+    result = await _compose(request, FakeModel(text="Сумма списания — {{other}}."))
+    assert result.source == "fallback"
+    result = await _compose(request, FakeModel(text="Сумма списания — {{selected}}."))
+    assert result.source == "model" and "3 ₽" in result.text
+
+
+@pytest.mark.asyncio
 async def test_replies_can_acknowledge_unconfirmed_payment_without_claiming_success():
     result = await _compose(
         _tariff_request(),

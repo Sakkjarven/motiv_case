@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_serializer, model_validator
 
 if __package__:
     from .intent_classifier import Intent
@@ -25,7 +25,12 @@ Topic = Literal[
 ]
 Aspect = Literal["calls", "internet", "sms", "tariff", "balance"]
 MenuTopic = Literal["internet", "calls", "charges", "other"]
+ActionId = Literal["apn", "tethering", "package_exhausted", "package_remaining", "topup"]
 Outcome = Literal["answered", "needs_input", "off_topic", "handoff", "error"]
+PendingKind = Literal[
+    "symptom", "destination", "apn_result", "airplane_mode_result", "operator_confirmation",
+    "service_choice", "service_catalog", "topic", "other", "sim_cooldown", "call_details", "payment_goal",
+]
 
 
 class DialogModel(BaseModel):
@@ -40,6 +45,24 @@ class Slots(DialogModel):
     aspect: Aspect | None
     service_name: Mention | None
     step_result: Literal["helped", "not_helped", "accepted", "declined"] | None
+    device_topic: Literal["apn", "tethering", "white_list"] | None = None
+    payment_goal: Literal["choose_amount", "calculate_amount", "refund"] | None = None
+    package_exhausted: StrictBool | None = None
+    service_view: Literal["managed", "paid_subscriptions", "tariff_included", "available_subscriptions"] | None = None
+    charge_scope: Literal["paid_subscriptions", "scheduled", "allowance_fee"] | None = None
+    cooldown_check: Literal["package_purchase", "sms_completed", "sms_link_unavailable"] | None = None
+    resource: Literal["rutube"] | None = None
+    call_location: Literal["home", "work", "outdoors", "everywhere"] | None = None
+    whitelist_query: Literal["availability", "timeline"] | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_slots(self, serialize):
+        data = serialize(self)
+        for key in ("device_topic", "payment_goal", "package_exhausted", "service_view", "charge_scope",
+                    "cooldown_check", "resource", "call_location", "whitelist_query"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class TopicRequest(DialogModel):
@@ -76,14 +99,12 @@ class Focus(DialogModel):
     id: Ref
     topic: Topic
     slots: Slots
+    intent: Intent | None = None
 
 
 class Pending(DialogModel):
     id: Ref
-    kind: Literal[
-        "symptom", "destination", "apn_result", "airplane_mode_result",
-        "operator_confirmation", "service_choice", "topic", "other",
-    ]
+    kind: PendingKind
     question: str = Field(min_length=1, max_length=500)
 
 
@@ -111,6 +132,7 @@ class TurnContext(DialogModel):
     version: Literal[1] = 1
     revision: int = Field(default=0, ge=0, strict=True)
     focus: Focus | None = None
+    related: list[Focus] = Field(default_factory=list, max_length=3)
     pending: Pending | None = None
     history: list[ContextMessage] = Field(default_factory=list, max_length=8)
     checks: list[Check] = Field(default_factory=list)
@@ -121,6 +143,7 @@ class TurnInput(DialogModel):
     text: str = Field(max_length=2000)
     context: TurnContext
     menu_topic: MenuTopic | None = None
+    action_id: ActionId | None = None
 
 
 class ArticleExcerpt(DialogModel):
@@ -134,6 +157,7 @@ class ArticleExcerpt(DialogModel):
 class NextStep(DialogModel):
     kind: Literal["ask", "advise", "offer_operator", "offer_topup", "offer_service"]
     guidance: str = Field(min_length=1, max_length=400)
+    pending_kind: PendingKind | None = None
 
 
 class EvidenceBundle(DialogModel):
@@ -183,6 +207,7 @@ class KnowledgeQuery(DialogModel):
     destination: Mention | None = None
     aspect: Aspect | None = None
     limit: int = Field(default=3, ge=1, le=5, strict=True)
+    resource: Literal["rutube"] | None = None
 
 
 class EvidenceReadPort(Protocol):
