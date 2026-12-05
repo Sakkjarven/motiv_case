@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,6 +16,30 @@ from test_billing_domain import profile, offer
 
 
 class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_yesterday_uses_local_midnight_and_never_falls_back_to_recent_charges(self):
+        # 00:05 on December 5 locally, still December 4 in UTC.
+        now = datetime(2026, 12, 4, 19, 5, tzinfo=timezone.utc)
+        p = profile()
+        p['detalization'] = {'operations': [
+            {'type': 'call', 'price': 13, 'date': stamp}
+            for stamp in ('2026-12-03T23:59:59', '2026-12-04T00:00:00',
+                          '2026-12-04T23:59:59', '2026-12-05T00:00:00')
+        ]}
+        with patch('agent.chat_scenarios.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = lambda tz: now.astimezone(tz)
+            body = {'message': 'За что списали вчера?'}
+            _, events, calls = await self.request(body, p)
+            self.assertEqual(calls, ['GET /profile'])
+            answers = [e['text'] for e in events if e['type'] == 'message']
+            self.assertEqual(answers, ['04.12.2026 23:59 · Звонок · 13,00 ₽.',
+                                       '04.12.2026 00:00 · Звонок · 13,00 ₽.'])
+            p['detalization']['operations'] = p['detalization']['operations'][::3]
+            _, events, _ = await self.request(body, p)
+            self.assertEqual(events[-1]['text'], 'В доступной детализации нет списаний за 04.12.2026.')
+            del p['detalization']
+            _, events, _ = await self.request(body, p)
+            self.assertIn('Проверить списания за 04.12.2026 не удалось', events[-1]['text'])
+
     async def test_tariff_question_includes_actual_fee(self):
         data = json.loads((Path(__file__).parents[1] / 'agent/tests/fixtures/profile_restriction.json').read_text('utf8'))
         for fee, expected in [('313', '313,00 ₽'), ('0', '0,00 ₽'), (None, 'Нет данных')]:

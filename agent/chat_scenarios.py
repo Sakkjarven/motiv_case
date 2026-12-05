@@ -1,5 +1,5 @@
 """Server-owned response rendering. LLM output never supplies billing facts or actions."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import re
 
 if __package__:
@@ -109,12 +109,17 @@ def internet_events(profile, *, slow=False):
 def charge_events(profile, text=""):
     details = profile.get("detalization")
     details = details if isinstance(details, dict) else {}
-    operations = details.get("operations", [])
-    if not isinstance(operations, list):
-        operations = []
     day = None
-    if re.search(r"\b(?:сегодня|вчера)\b", text, re.I):
-        day = datetime.now().date() - timedelta(days=int("вчера" in text.lower()))
+    relative_day = re.search(r"\b(сегодня|вчера|вчерашн\w*)\b", text, re.I)
+    if relative_day:
+        # Stand operation timestamps are local wall times for the MOTIV region.
+        day = datetime.now(timezone(timedelta(hours=5))).date()
+        if relative_day[0].lower().startswith("вчера"):
+            day -= timedelta(days=1)
+    period = f" за {day:%d.%m.%Y}" if day else ""
+    operations = details.get("operations")
+    if not isinstance(operations, list):
+        return [message(f"Детализация недоступна. Проверить списания{period} не удалось.", [operator_button()])]
     valid = []
     for row in operations:
         if not isinstance(row, dict):
@@ -130,7 +135,7 @@ def charge_events(profile, text=""):
                 valid.append((stamp, price, row))
     valid.sort(key=lambda item: item[0], reverse=True)
     if not valid:
-        return [message("Не нашёл подтверждённых платных операций в доступной детализации.", [operator_button()])]
+        return [message(f"В доступной детализации нет списаний{period}.")]
     facts = extract_billing(profile)
     categories = details.get("categories")
     categories = {entry["id"]: entry["name"] for entry in categories
@@ -139,6 +144,8 @@ def charge_events(profile, text=""):
                   } if isinstance(categories, list) else {}
     events = []
     limit = 3 if day or re.search(r"списания|операции|истори", text, re.I) else 1
+    if day and len(valid) > limit:
+        events.append(message(f"Списаний{period}: {len(valid)}. Показываю последние {limit} за этот день."))
     for date, price, row in valid[:limit]:
         offer = next((o for o in facts.offers if o.service_id == row.get("service_id")), None)
         kind = {"call": "Звонок", "sms": "SMS", "fee": "Начисление"}.get(row.get("type"), "Списание")
