@@ -37,6 +37,10 @@ def asks_for_external_subscriber(text: str) -> bool:
     return bool(_PHONE.search(text) or _FOREIGN.search(text))
 
 
+def mask_phone_numbers(text: str) -> str:
+    return _PHONE.sub("[скрыто]", text)
+
+
 @dataclass(frozen=True)
 class ReadPlan:
     profile: bool = False

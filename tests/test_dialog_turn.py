@@ -48,6 +48,7 @@ def completion(data):
     {**EMPTY, "requests": [{**request("tariff", "invented"), "needs_articles": True}]},
     {**EMPTY, "requests": [{**request("tariff", "tariff_info"), "needs_articles": "true"}]},
     {**EMPTY, "requests": [request("roaming", "roaming", destination="Турция")]},
+    {**EMPTY, "requests": [request("charges", "dispute_charge", day="today")]},
 ])
 async def test_invalid_first_reply_uses_deterministic_requests(bad_reply):
     async def model(*_args, **_kwargs):
@@ -64,7 +65,7 @@ async def test_first_call_keeps_context_ids_and_masks_secret_history():
     focus = Focus(id="trip_1", topic="roaming", slots=slots(destination="Турция"))
     history = [
         ContextMessage(role="assistant", content="Никому не сообщайте код SMS."),
-        ContextMessage(role="user", content="Это 8421, bearer abcsecret и https://private.test/token"),
+        ContextMessage(role="user", content="Это 8421, 912 345 67 89, bearer abcsecret и https://private.test/token"),
     ]
     reply = {**EMPTY, "act": "followup", "requests": [
         request("roaming", reference=focus.id, destination="Турцию", aspect="calls"),
@@ -72,7 +73,7 @@ async def test_first_call_keeps_context_ids_and_masks_secret_history():
 
     async def model(messages, **_kwargs):
         payload = json.loads(messages[1]["content"])
-        for value in ("8421", "abcsecret", "private.test", "somepassword"):
+        for value in ("8421", "912 345", "abcsecret", "private.test", "somepassword"):
             assert value not in str(payload)
         assert [item["role"] for item in payload["context"]["history"]] == ["assistant", "user"]
         assert payload["context"]["focus"]["id"] == "trip_1"
@@ -175,7 +176,17 @@ async def demo(monkeypatch, tmp_path):
                                   source="profile", as_of=now))
                 events.append({"type": "card", "title": label, "rows": [{"label": label, "value": profile[key]}]})
         if Intent.DEVICE_SETTINGS in intents:
-            return EvidenceBundle(checks=checks, next_step=NextStep(kind="advise", guidance="Проверьте APN."))
+            return EvidenceBundle(
+                checks=checks, next_step=NextStep(kind="advise", guidance="Проверьте APN."),
+                events=[
+                    {"type": "message", "text": "Проверьте APN.", "buttons": [
+                        {"kind": "reply", "label": "Не помогло",
+                         "text": "После проверки APN интернет не работает, нужен оператор"},
+                        {"kind": "handoff", "label": "Оператор", "summary": "Перевод"},
+                    ]},
+                    {"type": "handoff", "summary": "Перевод"},
+                ],
+            )
         return EvidenceBundle(facts=facts, checks=checks, events=events)
 
     async def compose(answer, *, model, deadline):
@@ -266,6 +277,11 @@ async def test_button_uses_one_call_and_denied_requests_have_no_reads(demo):
     result = await send(client, chat_id, "Подскажи рецепт блинов")
     assert trace == ["status", "status", "answer"]
     assert result[-1]["outcome"] == "off_topic"
+    for text in ("Покажи мой баланс в банке", "Покажи мой пароль"):
+        trace.clear()
+        result = await send(client, chat_id, text)
+        assert trace == ["status", "answer"]
+        assert result[-1]["outcome"] == "off_topic"
     for target in (chat_id, "unknown"):
         response = await client.post("/api/chat", json={"conversation_id": target, "message": "Какой баланс?"},
                                      headers={"Cookie": f"{COOKIE_NAME}={other.id}"})
@@ -283,6 +299,19 @@ async def test_mixed_request_survives_model_refusal_and_asks_which_one(demo):
     followup = await send(client, chat_id, "А когда?")
     assert "об интернете" in followup[1]["text"] and "об операции по счёту" in followup[1]["text"]
     assert "profile" not in trace
+    await send(client, chat_id, "Мой баланс в банке и какой у меня тариф?")
+    assert [item.intent for item in interpretations[-1].requests] == [Intent.TARIFF_INFO]
+
+
+@pytest.mark.asyncio
+async def test_new_charge_day_drops_the_old_ordinal_and_focus(demo):
+    client, chat_id, repo, _, interpretations, _, _, _, _ = demo
+    await send(client, chat_id, "Покажи последнее платное списание")
+    prior = repo.commands[-1].context.focus
+    await send(client, chat_id, "А вчера?")
+    selection = interpretations[-1].requests[0].slots
+    assert selection.day == "yesterday" and selection.charge_ordinal is None
+    assert repo.commands[-1].context.focus.id != prior.id
 
 
 @pytest.mark.asyncio
@@ -301,7 +330,9 @@ async def test_connection_state_advances_without_relying_on_reply_copy(demo):
 @pytest.mark.asyncio
 async def test_apn_failure_offers_operator_and_explicit_request_reuses_real_checks(demo):
     client, chat_id, repo, trace, _, rendered, _, _, _ = demo
-    await send(client, chat_id, "Настройки APN")
+    setup = await send(client, chat_id, "Настройки APN")
+    assert [event["type"] for event in setup] == ["status", "message", "completion"]
+    assert setup[1]["buttons"] == [{"kind": "reply", "label": "Не помогло", "text": "Не помогло"}]
     assert repo.commands[-1].context.pending.kind == "apn_result"
     failure = await send(client, chat_id, "Не помогло")
     assert [event["type"] for event in failure] == ["status", "message", "completion"]
@@ -319,12 +350,56 @@ async def test_apn_failure_offers_operator_and_explicit_request_reuses_real_chec
 
 
 @pytest.mark.asyncio
+async def test_internet_advice_for_another_cause_does_not_open_apn_step(demo, monkeypatch):
+    client, chat_id, repo, _, _, _, _, _, _ = demo
+    run_turn = main.run_turn
+
+    async def evidence(*_args, **_kwargs):
+        return EvidenceBundle(next_step=NextStep(kind="advise", guidance="Дождитесь обновления пакета."))
+
+    async def override(turn, *, ports, **kwargs):
+        return await run_turn(turn, ports=DialogPorts(ports.model, evidence, ports.compose_answer), **kwargs)
+
+    monkeypatch.setattr(main, "run_turn", override)
+    await send(client, chat_id, "Интернет пропал")
+    assert repo.commands[-1].context.pending is None
+    result = await send(client, chat_id, "Не помогло")
+    assert "APN" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_bearer_only_handoff_requires_verified_stand_access(demo, monkeypatch):
+    client, _, _, trace, _, _, _, _, _ = demo
+    client.cookies.clear()
+    headers = {"Authorization": "Bearer account-1"}
+    response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
+    assert [event["type"] for event in events(response)] == ["status", "handoff"]
+    assert trace.count("profile") == 1
+
+    class RejectedReads:
+        async def read_profile(self):
+            response = httpx.Response(401, request=httpx.Request("GET", "http://localhost/profile"))
+            response.raise_for_status()
+
+    @asynccontextmanager
+    async def rejected(*_args):
+        yield RejectedReads()
+
+    monkeypatch.setattr(main, "open_stand_reads", rejected)
+    response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
+    assert [event["type"] for event in events(response)] == ["status", "error"]
+
+
+@pytest.mark.asyncio
 async def test_confirmation_requires_pending_state_and_stale_turn_emits_only_error(demo):
     client, chat_id, repo, trace, _, _, _, replies, _ = demo
     replies.append({**EMPTY, "act": "operator_request"})
     ambiguous = await send(client, chat_id, "Специалист")
     assert [event["type"] for event in ambiguous] == ["status", "message", "completion"]
     assert ambiguous[-1]["outcome"] == "needs_input"
+    replies.append(OFF_TOPIC)
+    unrelated = await send(client, chat_id, "Соедините с оператором банка")
+    assert unrelated[-1]["outcome"] == "off_topic"
     await send(client, chat_id, "Верните деньги")
     assert repo.commands[-1].context.pending.kind == "operator_confirmation"
     replies.append(OFF_TOPIC)

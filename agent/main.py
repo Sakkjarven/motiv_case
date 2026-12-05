@@ -26,7 +26,9 @@ if __package__:
     from .chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from .domain.billing import extract_billing, format_money
     from .dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
-    from .dialog_turn import DialogPorts, DialogResult, clean_context, clean_turn_text, run_turn
+    from .dialog_turn import (
+        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+    )
     from .model_client import complete
 else:
     import conversations
@@ -42,7 +44,9 @@ else:
     from chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from domain.billing import extract_billing, format_money
     from dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
-    from dialog_turn import DialogPorts, DialogResult, clean_context, clean_turn_text, run_turn
+    from dialog_turn import (
+        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+    )
     from model_client import complete
 
 
@@ -447,12 +451,14 @@ async def _dialog_stream(body, request, authorization, session, context, respons
             turn, ports=ports,
             open_reads=lambda: open_stand_reads(STAND_URL, authorization),
             trusted_context=conversation_id is not None,
+            authenticated_session=session is not None,
         )
 
     if conversation_id is not None:
-        answer = "\n\n".join(filter(None, map(_answer_text, result.events)))[:4000]
-        history = [*context.history, ContextMessage(role="user", content=user_text[:500]),
-                   ContextMessage(role="assistant", content=answer[:500])]
+        answer = clean_saved_answer("\n\n".join(filter(None, map(_answer_text, result.events))))
+        history = [*context.history, ContextMessage(role="user", content=user_text[:500])]
+        if assistant := clean_history_message("assistant", answer, user_text):
+            history.append(assistant)
         updated = result.context.model_copy(update={"history": history[-8:]})
         command = SaveTurn(
             owner_id=session.owner_id, conversation_id=conversation_id, revision=context.revision,
@@ -493,10 +499,15 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
             if context is None:
                 raise HTTPException(status_code=404, detail="Диалог не найден")
         else:
-            context = TurnContext(history=[
-                ContextMessage(role=item.role, content=item.content[:500])
-                for item in body.history[-8:] if item.content.strip()
-            ])
+            history = []
+            # Mask full client messages before imposing the model's shorter history limit.
+            raw_history = body.history[-9:]
+            for index in range(max(0, len(raw_history) - 8), len(raw_history)):
+                item = raw_history[index]
+                previous = raw_history[index - 1].content if index else ""
+                if cleaned := clean_history_message(item.role, item.content, previous):
+                    history.append(cleaned)
+            context = TurnContext(history=history)
     elif conversation_id is not None:
         detail = await repo.get(session.owner_id, conversation_id)
         if detail is None:
