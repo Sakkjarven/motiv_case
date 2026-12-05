@@ -201,6 +201,7 @@ export function paymentUrl(url) {
 export function safeChatUrl(url) {
   try {
     const page = new URL(url);
+    if (page.href === 'https://whitelist.motivtelecom.ru/') return page.href;
     const official = ['motivtelecom.ru', 'www.motivtelecom.ru'].includes(page.hostname);
     if (!official || page.protocol !== 'https:' || page.port || page.username || page.password
       || /[?&#](?:access_)?token=/i.test(page.href)) return null;

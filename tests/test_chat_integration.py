@@ -16,6 +16,51 @@ from test_billing_domain import profile, offer
 
 
 class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_regional_restriction_explains_whitelist_and_links_to_official_page(self):
+        data = profile()
+        data["regional_restriction"] = True
+        _, events, calls = await self.request({"message": "Не работает интернет"}, data)
+        self.assertEqual(calls, ["GET /profile"])
+        answer = next(event for event in events if event["type"] == "message")
+        self.assertIn("белого списка", answer["text"])
+        self.assertIn("Срок снятия ограничения неизвестен", answer["text"])
+        self.assertEqual(answer["buttons"], [{"kind": "link", "label": "Список доступных ресурсов",
+                                               "url": "https://whitelist.motivtelecom.ru/"}])
+
+    def test_apn_answer_uses_verified_access_point_from_kb(self):
+        articles = [{"text": "Для доступа в Интернет используются точки доступа (APN): "
+                             "inet.ycc.ru, sip.ycc.ru (при заказанной услуге Публичный статический IP-адрес)"}]
+        self.assertEqual(main._kb_answer(articles, main.KnowledgeTopic.APN),
+                         "Для мобильного интернета укажите точку доступа APN: inet.ycc.ru.")
+        self.assertNotIn("inet.ycc.ru", main._kb_answer([{"text": "Настройки точки доступа отсутствуют."}],
+                                                       main.KnowledgeTopic.APN))
+
+    async def test_apn_failure_continuation_requests_handoff(self):
+        body = {"message": "Не помогло", "history": [
+            {"role": "user", "content": "Не работает интернет"},
+            {"role": "assistant", "content": "Проверьте настройки APN.\n\nПроверить результат настройки:"},
+        ]}
+        _, events, calls = await self.request(body, profile())
+        self.assertEqual(calls, ["GET /profile"])
+        handoff = next(event for event in events if event["type"] == "handoff")
+        self.assertIn("APN", handoff["summary"])
+        self.assertIn("по сообщению абонента", handoff["summary"])
+
+    async def test_empty_pack_only_offers_available_service(self):
+        data = profile()
+        data["billing"]["resourcePack"][0]["volume"] = 0
+        data["available_services"] = []
+        _, events, _ = await self.request({"message": "Не работает интернет"}, data)
+        messages = " ".join(event.get("text", "") for event in events)
+        self.assertIn("Пакет интернета исчерпан", messages)
+        self.assertNotIn("выберите доступную услугу", messages)
+        self.assertFalse(any(button.get("kind") == "service" for event in events for button in event.get("buttons", [])))
+        data["billing"]["balance"][0]["sum"] = 500
+        data["available_services"] = [offer(1740, 230)]
+        _, events, _ = await self.request({"message": "Не работает интернет"}, data)
+        self.assertTrue(any(button.get("service_id") == 1740 for event in events for button in event.get("buttons", [])))
+        self.assertIn("выберите доступную услугу", " ".join(event.get("text", "") for event in events))
+
     async def test_greeting_offers_help_without_hiding_explicit_request(self):
         for greeting in ("Здравствуйте", "Привет!", "Доброе утро"):
             _, events, calls = await self.request({"message": greeting}, profile())
@@ -64,8 +109,8 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_distinct_answers_on_same_restricted_profile(self):
         data = json.loads((Path(__file__).parents[1] / 'agent/tests/fixtures/profile_restriction.json').read_text('utf8'))
         for query, answer, expected_calls in [
-            ('Не работает интернет', 'ограничен доступ', ['GET /profile']),
-            ('Медленно работает интернет', 'Какие сайты', ['GET /profile']),
+            ('Не работает интернет', 'белого списка', ['GET /profile']),
+            ('Медленно работает интернет', 'Скорость соединения стенд не измеряет', ['GET /profile']),
             ('Сколько осталось интернета?', 'Остаток', ['GET /profile']),
             ('Как раздать интернет?', 'инструкции', ['GET /kb/search']),
             ('Интернет', 'хотите узнать', []),
@@ -129,9 +174,11 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ['GET /profile'])
 
     async def test_operator_is_only_an_event_for_frontend(self):
-        _, events, calls = await self.request({'message': 'Соедините с оператором'}, profile())
-        self.assertEqual(events[-1]['type'], 'handoff')
-        self.assertEqual(calls, ['GET /profile'])
+        for text in ('Соедините с оператором', 'Оператор', 'Специалист'):
+            with self.subTest(text=text):
+                _, events, calls = await self.request({'message': text}, profile())
+                self.assertEqual(events[-1]['type'], 'handoff')
+                self.assertEqual(calls, ['GET /profile'])
 
     async def test_message_and_topic_are_mutually_exclusive(self):
         r, _, calls = await self.request({'message': 'Баланс', 'topic': 'internet'}, profile())

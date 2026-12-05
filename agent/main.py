@@ -106,6 +106,12 @@ def _kb_answer(articles, topic):
         KnowledgeTopic.ROAMING: r"роуминг",
     }
     for article in articles:
+        if topic is KnowledgeTopic.APN:
+            for line in str(article.get("text") or "").splitlines():
+                if re.search(r"точк\w* доступа.*\bAPN\b", line, re.I) and re.search(
+                    r"(?<![\w.-])inet\.ycc\.ru(?![\w.-])", line, re.I
+                ):
+                    return "Для мобильного интернета укажите точку доступа APN: inet.ycc.ru."
         for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(article.get("text") or "")):
             if not re.search(terms[topic], sentence, re.I):
                 continue
@@ -184,14 +190,28 @@ async def handle(msg: ChatIn, bearer: str):
     if re.search(r"спасибо.*(?:работает|заработал)|помогло", text, re.I) and not re.search(r"не\s+помогло", text, re.I):
         yield message("Рад, что удалось помочь. Если появится другой вопрос — напишите.")
         return
-    handoff_requested = bool(re.search(r"соедините.*оператор|нужен оператор|верн\w*.*(?:деньг|плат[её]ж)|перенести номер", text, re.I))
+    last_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
+    apn_failed = bool(re.search(r"\bне\s+помогл\w*\b", text, re.I) and
+                      "Проверить результат настройки:" in last_assistant)
+    handoff_requested = apn_failed or bool(re.search(
+        r"соедините.*оператор|нужен оператор|верн\w*.*(?:деньг|плат[её]ж)|перенести номер"
+        r"|^\s*(?:оператор|специалист)[\s!?.]*$",
+        text, re.I,
+    ))
     if handoff_requested:
         yield {"type": "status", "label": "Подготавливаю данные для оператора"}
         async with open_stand_reads(STAND_URL, bearer) as stand:
             facts = extract_billing(await stand.read_profile())
         balance = format_money(facts.balance_kopecks) if facts.balance_kopecks is not None else "не подтверждён"
-        yield {"type": "handoff", "summary": "Обращение требует оператора. Текущий баланс: " + balance,
-               "question": _text(conversations.sanitize_replika(text), 500), "checked": ["Профиль текущего абонента"], "intent": "operator_requested"}
+        summary = "Обращение требует оператора. Текущий баланс: " + balance
+        checked = ["Профиль текущего абонента"]
+        question = text
+        if apn_failed:
+            question = "Интернет не работает. После проверки APN абонент сообщил, что проблема осталась."
+            summary += ". После проверки APN проблема осталась по сообщению абонента."
+            checked.append("Абонент сообщил о проверке APN")
+        yield {"type": "handoff", "summary": summary,
+               "question": _text(conversations.sanitize_replika(question), 500), "checked": checked, "intent": "operator_requested"}
         return
     if re.fullmatch(r"\s*(?:здравствуйте|здравствуй|привет|доброе утро|добрый день|добрый вечер|доброй ночи)[\s!.,?]*", text, re.I):
         yield message("Здравствуйте! Чем могу помочь? Выберите действие или напишите свой вопрос.", [
@@ -200,7 +220,6 @@ async def handle(msg: ChatIn, bearer: str):
             {"kind": "reply", "label": "Разобрать списание", "text": "За что списали деньги"},
         ], outcome="needs_input")
         return
-    last_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
     if CONNECTION_QUESTION in last_assistant and not re.search(
         r"тариф|баланс|списан|пополн|роуминг|гигабайт", text, re.I
     ):
