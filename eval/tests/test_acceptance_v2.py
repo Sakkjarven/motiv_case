@@ -404,6 +404,7 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         from contextlib import asynccontextmanager
         from pathlib import Path
         from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
         from unittest.mock import patch
 
         import httpx
@@ -432,6 +433,10 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
                     item["turns"], calls, fail="draft" if item["id"] == "A11" else None,
                 )),
             ]
+            if item["id"] == "A02":
+                patchers.append(patch.object(
+                    dialog_turn, "secrets", SimpleNamespace(token_hex=lambda _: "1234567890123456"),
+                ))
             for name in ("open_stand_reads", "open_evidence_reads"):
                 if hasattr(main, name):
                     patchers.append(patch.object(main, name, opener))

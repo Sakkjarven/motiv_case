@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import secrets
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -50,6 +51,9 @@ CONTEXT_CHAR_BUDGET = 12_000
 def _safe_ref(value: str | None) -> str | None:
     if value is None:
         return None
+    # A paid-operation reference carries a server-generated hash, not a phone.
+    if re.fullmatch(r"charge\.[0-9a-f]{24}", value):
+        return value
     clean = sanitize_context_text(value, 64)
     return value if clean == value and "[скрыто]" not in clean else None
 

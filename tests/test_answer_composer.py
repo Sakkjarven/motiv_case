@@ -382,7 +382,6 @@ async def test_bad_or_unrequested_summary_does_not_discard_the_safe_public_reply
     '{"text": "", "article_ids": []}',
     '{"text": "Добрый день.", "article_ids": [], "buttons": []}',
     '{"text": "У вас есть доступ к справке.", "article_ids": ["unknown"]}',
-    '{"text": "У вас есть доступ к справке."}',
     '{"text": ["Добрый день."], "article_ids": []}',
 ])
 async def test_nonconforming_provider_outputs_use_the_server_fallback(raw):
@@ -390,6 +389,19 @@ async def test_nonconforming_provider_outputs_use_the_server_fallback(raw):
 
     assert result.source == "fallback"
     assert result.text == FALLBACK
+
+
+@pytest.mark.asyncio
+async def test_absent_article_list_is_only_recoverable_without_knowledge_excerpts():
+    draft = '{"text":"Стоимость тарифа — {{subscription_fee}}."}'
+    accepted = await _compose(_tariff_request(), FakeModel(raw=draft))
+    rejected = await _compose(_tariff_request(articles=[
+        ArticleExcerpt(article_id="tariff_help", title="Тариф", excerpt="Общие условия тарифов."),
+    ]), FakeModel(raw=draft))
+
+    assert accepted.source == "model"
+    assert accepted.text == "Стоимость тарифа — 313 ₽."
+    assert rejected.source == "fallback"
 
 
 @pytest.mark.asyncio

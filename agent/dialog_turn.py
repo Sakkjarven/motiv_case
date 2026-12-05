@@ -580,6 +580,13 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
     return ServerStep(next_step, pending_kind)
 
 
+def _new_context_id() -> str:
+    # Separate the hex groups so history sanitization never reads a run
+    # of digits in an opaque dialog reference as a phone number.
+    token = secrets.token_hex(8)
+    return f"dlg_{token[:8]}_{token[8:]}"
+
+
 def _next_context(
     turn: TurnInput, understood: Understanding, evidence: EvidenceBundle, step: ServerStep | None,
 ) -> TurnContext:
@@ -591,7 +598,7 @@ def _next_context(
     topics = list(dict.fromkeys(item.topic for item in understood.requests))
     if len(topics) > 1:
         focus, checks, refs = None, [], []
-        pending = Pending(id=secrets.token_hex(8), kind="topic", question=_which_question(topics))
+        pending = Pending(id=_new_context_id(), kind="topic", question=_which_question(topics))
     elif topics:
         request = understood.requests[0]
         different_subject = focus and any(
@@ -603,7 +610,7 @@ def _next_context(
             focus, refs = None, []
             if not continued_apn:
                 checks = []
-        focus = Focus(id=focus.id if focus else secrets.token_hex(8), topic=request.topic,
+        focus = Focus(id=focus.id if focus else _new_context_id(), topic=request.topic,
                       slots=request.slots.model_copy(update={"step_result": None}))
 
     checks = [*checks, *evidence.checks]
@@ -619,7 +626,7 @@ def _next_context(
             "apn_result": "Помогла ли проверка настроек APN?",
             "airplane_mode_result": "Появилась ли сеть после авиарежима?",
         }.get(step.pending_kind, step.detail.guidance)
-        pending = Pending(id=secrets.token_hex(8), kind=step.pending_kind, question=question)
+        pending = Pending(id=_new_context_id(), kind=step.pending_kind, question=question)
     if not topics and step is None and understood.act == "social" and current.pending and current.pending.kind in {
         "symptom", "destination", "apn_result", "airplane_mode_result", "topic",
     }:

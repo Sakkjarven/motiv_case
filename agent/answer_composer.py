@@ -39,8 +39,11 @@ SYSTEM_PROMPT = """Ты ассистент поддержки МОТИВ. Отв
 и не повторяй ФИО, телефон, пароли, данные карты и SMS-коды. Не вставляй ссылки, кнопки,
 памятки сотруднику или внутренние инструкции.
 
-Верни один JSON-объект без Markdown. В text напиши ответ, в article_ids перечисли ID реально
-использованных фрагментов из articles или верни []. Только при allow_handoff_summary=true
+Верни один JSON-объект без Markdown с обязательными полями text и article_ids, например:
+{"text":"Абонплата по тарифу — {{subscription_fee}}.","article_ids":[]}
+В article_ids перечисли ID реально использованных фрагментов из articles. Всегда указывай это
+поле, даже если его значение []. Названия текущего тарифа и операций тоже бери по маркерам.
+Только при allow_handoff_summary=true
 можешь добавить handoff_summary с вопросом абонента и тем, что уже известно из проверок.
 Черновик резюме не подтверждает создание заявки."""
 
@@ -246,11 +249,15 @@ def _unverified_assertion(text: str) -> bool:
     return False
 
 
-def _parse_draft(raw: str) -> DraftAnswer:
+def _parse_draft(raw: str, *, has_articles: bool) -> DraftAnswer:
     if not isinstance(raw, str) or len(raw) > _MAX_DRAFT_CHARS:
-        raise ValueError("oversized draft")
+        raise ValueError("invalid draft size")
     fenced = _FENCED_JSON.fullmatch(raw)
-    return DraftAnswer.model_validate_json(fenced[1] if fenced else raw, strict=True)
+    data = json.loads(fenced[1] if fenced else raw)
+    if isinstance(data, dict) and not has_articles:
+        # GigaChat occasionally omits the empty list when there are no sources.
+        data.setdefault("article_ids", [])
+    return DraftAnswer.model_validate(data, strict=True)
 
 
 def _amount_role(text: str) -> str | None:
@@ -397,7 +404,7 @@ async def compose_answer(
                 [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_content}],
                 timeout=timeout, temperature=0.3, max_tokens=700,
             )
-        draft = _parse_draft(completion.text)
+        draft = _parse_draft(completion.text, has_articles=bool(available_articles))
     except (OSError, RuntimeError, ValueError):
         return fallback
 
