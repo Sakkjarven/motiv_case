@@ -157,14 +157,19 @@ async def complete(
         status = "invalid_response"
         raise ModelError(status, "Сервис модели вернул некорректный ответ.") from None
     finally:
-        logger.info("llm_completion", extra={
-            "llm_model": model,
-            "llm_status": status,
-            "llm_elapsed_ms": round((time.monotonic() - started) * 1000, 3),
-            "llm_prompt_tokens": usage.prompt_tokens if usage else None,
-            "llm_completion_tokens": usage.completion_tokens if usage else None,
-            "llm_total_tokens": usage.total_tokens if usage else None,
-        })
+        logger.info(
+            "llm_completion status=%s model=%s elapsed_ms=%.1f tokens=%s",
+            status, model, (time.monotonic() - started) * 1000,
+            usage.total_tokens if usage else None,
+            extra={
+                "llm_model": model,
+                "llm_status": status,
+                "llm_elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+                "llm_prompt_tokens": usage.prompt_tokens if usage else None,
+                "llm_completion_tokens": usage.completion_tokens if usage else None,
+                "llm_total_tokens": usage.total_tokens if usage else None,
+            },
+        )
 
 
 async def _request_completion(
