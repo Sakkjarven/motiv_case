@@ -61,6 +61,23 @@ def _sum_volumes(values: list[Decimal | None]) -> Decimal | None:
         return sum(nonzero, Decimal(0))
 
 
+def _internet_gb(packs: Any) -> Decimal | None:
+    if not isinstance(packs, list):
+        return None
+    volumes = []
+    for row in packs:
+        unit = _mapping(row).get("unit_name")
+        if not isinstance(unit, str):
+            return None
+        unit = unit.strip().casefold()
+        if unit == "гб":
+            volumes.append(decimal_value(row.get("volume")))
+        elif unit not in {"мин", "sms"}:
+            # An unfamiliar pack may contain data; its contribution is unknown.
+            return None
+    return _sum_volumes(volumes)
+
+
 def format_money(amount: int) -> str:
     if isinstance(amount, bool) or not isinstance(amount, int):
         raise TypeError("Money must be integer kopecks")
@@ -102,6 +119,8 @@ class BillingFacts:
     active_service_ids: frozenset[int] | None
     offers: tuple[ServiceOffer, ...]
     payment_left_kopecks: int | None
+    # When a list is incomplete, observed IDs still prove presence, never absence.
+    partial_active_service_ids: frozenset[int] = frozenset()
 
 
 def extract_billing(profile: Mapping) -> BillingFacts:
@@ -121,14 +140,7 @@ def extract_billing(profile: Mapping) -> BillingFacts:
         if all(x is not None for x in amounts):
             balance = sum(amounts)
 
-    packs = billing.get("resourcePack")
-    gb = None
-    if isinstance(packs, list) and all(isinstance(row, Mapping) for row in packs):
-        # Unknown units cannot safely be assumed to be non-internet packs.
-        if all(isinstance(row.get("unit_name"), str) for row in packs):
-            volumes = [decimal_value(row.get("volume")) for row in packs
-                       if row.get("unit_name") == "Гб"]
-            gb = _sum_volumes(volumes)
+    gb = _internet_gb(billing.get("resourcePack"))
 
     services = _mapping(billing.get("services"))
     active = set()
@@ -188,4 +200,5 @@ def extract_billing(profile: Mapping) -> BillingFacts:
     return BillingFacts(balance, gb, abon, unpaid,
                         regional if isinstance(regional, bool) else None,
                         frozenset(active) if complete else None,
-                        tuple(o for o in offers if o.service_id not in duplicates), left)
+                        tuple(o for o in offers if o.service_id not in duplicates), left,
+                        partial_active_service_ids=frozenset() if complete else frozenset(active))
