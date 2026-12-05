@@ -1,0 +1,483 @@
+"""Acceptance suite for assistant v2 (A01-A15).
+
+Layers:
+* data integrity runs on every branch (contract types, markers, allowed events);
+* port-boundary checks activate when the sibling branches land
+  ``agent.dialog_turn`` / ``agent.chat_evidence`` / ``agent.answer_composer``;
+* the HTTP end-to-end run activates behind ``CHAT_DIALOG_V2=1`` once the
+  integration branch wires the v2 route into ``agent.main``.
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import re
+import unittest
+from datetime import datetime, timezone
+
+from eval.acceptance import (
+    ALLOWED_BUTTON_KINDS,
+    ALLOWED_OUTCOMES,
+    KB_ARTICLES,
+    SCENARIOS,
+    profile_for,
+    scenario,
+)
+from agent.dialog_contracts import (
+    AnswerInput,
+    DraftAnswer,
+    Fact,
+    RenderedAnswer,
+    TurnContext,
+    TurnInput,
+    Understanding,
+)
+
+MARKER = re.compile(r"\{\{([a-z0-9_]+)\}\}")
+RAW_MONEY = re.compile(r"\d[\d\s]*(?:[.,]\d{1,2})?\s*(?:₽|руб)")
+URL = re.compile(r"(?i)(?:https?://|www\.)")
+
+
+def _load(name: str):
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        return None
+
+
+dialog_turn = _load("agent.dialog_turn")
+chat_evidence = _load("agent.chat_evidence")
+answer_composer = _load("agent.answer_composer")
+
+
+def _understanding(scenario_data: dict, index: int) -> Understanding:
+    return Understanding.model_validate(scenario_data["turns"][index]["understanding"])
+
+
+def _draft(scenario_data: dict, index: int) -> DraftAnswer:
+    return DraftAnswer.model_validate(scenario_data["turns"][index]["draft"])
+
+
+def _facts() -> list[Fact]:
+    as_of = datetime(2026, 12, 5, tzinfo=timezone.utc)
+    return [
+        Fact(id="balance", kind="balance", label="Баланс", display_value="120,00 ₽",
+             source="profile", as_of=as_of),
+        Fact(id="subscription_fee", kind="subscription_fee", label="Абонплата",
+             display_value="313,00 ₽", source="profile", as_of=as_of),
+        Fact(id="minimum_topup", kind="minimum_topup", label="Минимальное пополнение",
+             display_value="193,01 ₽", source="regulation", as_of=as_of),
+        Fact(id="allowance_gb", kind="allowance", label="Остаток интернета",
+             display_value="12,5 ГБ", source="profile", as_of=as_of),
+        Fact(id="tariff_name", kind="tariff_name", label="Тариф",
+             display_value="Свой тариф Свердловская", source="profile", as_of=as_of),
+    ]
+
+
+def _answer_input(scenario_data: dict, index: int, *,
+                  fallback="Проверенные данные не удалось подтвердить.") -> AnswerInput:
+    turn = scenario_data["turns"][index]
+    return AnswerInput(
+        turn=TurnInput(text=turn.get("text") or "", context=TurnContext(),
+                       menu_topic=turn.get("menu_topic")),
+        understanding=_understanding(scenario_data, index),
+        facts=_facts(),
+        articles=[],
+        fallback_text=fallback,
+    )
+
+
+class AcceptanceDataTests(unittest.TestCase):
+    """Data integrity checks that do not depend on the v2 implementation."""
+
+    def test_all_a01_a15_scenarios_present(self):
+        self.assertEqual([item["id"] for item in SCENARIOS],
+                         [f"A{index:02d}" for index in range(1, 16)])
+
+    def test_understanding_stubs_match_the_shared_contract(self):
+        for item in SCENARIOS:
+            for index in range(len(item["turns"])):
+                with self.subTest(scenario=item["id"], turn=index):
+                    understanding = _understanding(item, index)
+                    self.assertIn(understanding.scope, {"motiv", "off_topic"})
+                    self.assertLessEqual(len(understanding.requests), 3)
+                    for request in understanding.requests:
+                        self.assertEqual(len(request.slots.model_dump()), 7)
+
+    def test_draft_stubs_match_the_shared_contract(self):
+        for item in SCENARIOS:
+            for index in range(len(item["turns"])):
+                with self.subTest(scenario=item["id"], turn=index):
+                    draft = _draft(item, index)
+                    self.assertLessEqual(len(draft.text), 1800)
+                    if item["id"] != "A05":
+                        self.assertIsNone(RAW_MONEY.search(draft.text),
+                                          "draft must use {{id}} markers, not raw money")
+                        self.assertIsNone(URL.search(draft.text))
+
+    def test_draft_ids_are_markers_or_empty(self):
+        for item in SCENARIOS:
+            for index in range(len(item["turns"])):
+                draft = _draft(item, index)
+                for marker in MARKER.findall(draft.text):
+                    self.assertRegex(marker, r"^[a-z0-9_]+$")
+
+    def test_every_turn_has_text_or_menu_topic(self):
+        for item in SCENARIOS:
+            for index, turn in enumerate(item["turns"]):
+                with self.subTest(scenario=item["id"], turn=index):
+                    self.assertTrue(turn.get("text") or turn.get("menu_topic"))
+
+    def test_expectations_use_known_words(self):
+        for item in SCENARIOS:
+            for turn in item["expect"].get("turns", []):
+                if "outcome" in turn:
+                    self.assertIn(turn["outcome"], ALLOWED_OUTCOMES)
+                for fact in turn.get("facts", []):
+                    self.assertRegex(fact, r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+            for fact_id in item["expect"].get("numbers", {}):
+                self.assertRegex(fact_id, r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+    def test_profiles_are_stand_shaped(self):
+        for item in SCENARIOS:
+            with self.subTest(scenario=item["id"]):
+                profile = profile_for(item)
+                self.assertIn("balance", profile["billing"])
+                self.assertIn("services", profile["billing"])
+
+    def test_fact_fixtures_validate(self):
+        for fact in _facts():
+            self.assertRegex(fact.id, r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+    def test_kb_fixture_has_no_price_for_roaming(self):
+        roaming = KB_ARTICLES["roaming"][0]["text"]
+        self.assertIsNone(re.search(r"\d+[.,]?\d*\s*(?:₽|руб)", roaming))
+
+    def test_a05_is_the_invalid_draft_case(self):
+        draft = _draft(scenario("A05"), 0)
+        self.assertIsNotNone(RAW_MONEY.search(draft.text))
+        self.assertIsNotNone(URL.search(draft.text))
+        self.assertIn("{{unknown_marker}}", draft.text)
+
+
+@unittest.skipUnless(answer_composer is not None,
+                     "agent.answer_composer is not implemented on this branch")
+class ComposerPortTests(unittest.IsolatedAsyncioTestCase):
+    """Same facts, different drafts: rendering follows the draft, facts stay server-owned."""
+
+    async def _compose(self, request: AnswerInput, draft: DraftAnswer, *, fail=False):
+        from agent.model_client import Completion
+
+        if fail:
+            async def model(_messages, **_kwargs):
+                raise RuntimeError("provider down")
+        else:
+            async def model(_messages, **_kwargs):
+                return Completion(draft.model_dump_json(), "fixture", 1.0, None)
+        return await answer_composer.compose_answer(request, model=model, deadline=10.0)
+
+    async def test_two_valid_drafts_render_differently_with_same_facts(self):
+        data = scenario("A14")
+        request = _answer_input(data, 0, fallback="Баланс подтверждён сервером.")
+        first = DraftAnswer(text="Баланс — {{balance}}. Если появятся вопросы, я рядом.", article_ids=[])
+        second = DraftAnswer(text="На счёте {{balance}}; обращайтесь, если что-то ещё понадобится.",
+                             article_ids=[])
+        one = await self._compose(request, first)
+        two = await self._compose(request, second)
+        self.assertIsInstance(one, RenderedAnswer)
+        self.assertEqual(one.source, "model")
+        self.assertEqual(two.source, "model")
+        self.assertNotEqual(one.text, two.text)
+        for rendered in (one, two):
+            self.assertIn("120,00 ₽", rendered.text)
+            self.assertNotIn("{{", rendered.text)
+
+    async def test_invalid_draft_falls_back_without_leaking_raw_json(self):
+        data = scenario("A05")
+        request = _answer_input(data, 0, fallback="Пополните счёт на 193,01 ₽ и включите авиарежим.")
+        bad = DraftAnswer(text="Пополните на 999 ₽. {{balance}} https://evil.invalid/", article_ids=[])
+        rendered = await self._compose(request, bad)
+        self.assertEqual(rendered.source, "fallback")
+        self.assertEqual(rendered.text, request.fallback_text)
+        self.assertNotIn("999", rendered.text)
+        self.assertNotIn("http", rendered.text)
+
+    async def test_provider_failure_uses_the_same_server_fallback(self):
+        data = scenario("A14")
+        request = _answer_input(data, 0, fallback="Баланс подтверждён сервером.")
+        rendered = await self._compose(request, DraftAnswer(text="x", article_ids=[]), fail=True)
+        self.assertEqual(rendered.source, "fallback")
+        self.assertEqual(rendered.text, request.fallback_text)
+
+    async def test_handoff_summary_only_when_allowed(self):
+        data = scenario("A15")
+        request = _answer_input(data, 1, fallback="Передаю обращение оператору.")
+        self.assertFalse(request.allow_handoff_summary)
+        draft = DraftAnswer(text="Передаю оператору.", article_ids=[],
+                            handoff_summary="Проверена история платежей.")
+        rendered = await self._compose(request, draft)
+        self.assertIsNone(rendered.handoff_summary)
+
+
+@unittest.skipUnless(dialog_turn is not None,
+                     "agent.dialog_turn is not implemented on this branch")
+class UnderstandingPortTests(unittest.IsolatedAsyncioTestCase):
+    async def _understand(self, scenario_data: dict, index: int) -> Understanding:
+        from agent.model_client import Completion
+        async def model(_messages, **_kwargs):
+            return Completion(
+                json.dumps(scenario_data["turns"][index]["understanding"], ensure_ascii=False),
+                "fixture", 1.0, None,
+            )
+
+        turn = TurnInput(
+            text=scenario_data["turns"][index].get("text") or "",
+            context=TurnContext(),
+            menu_topic=scenario_data["turns"][index].get("menu_topic"),
+        )
+        return await dialog_turn.understand(turn, model=model, deadline=10.0)
+
+    async def test_each_turn_matches_the_expected_understanding(self):
+        for item in SCENARIOS:
+            for index in range(len(item["turns"])):
+                expected = _understanding(item, index)
+                with self.subTest(scenario=item["id"], turn=index):
+                    received = await self._understand(item, index)
+                    self.assertEqual(received.scope, expected.scope)
+                    self.assertEqual(received.act, expected.act)
+                    self.assertEqual([r.topic for r in received.requests],
+                                     [r.topic for r in expected.requests])
+
+    async def test_invalid_model_json_falls_back_to_local_interpretation(self):
+        from agent.model_client import Completion
+        async def model(_messages, **_kwargs):
+            return Completion("not json", "fixture", 1.0, None)
+
+        result = await dialog_turn.understand(
+            TurnInput(text="Проверь баланс", context=TurnContext()), model=model, deadline=10.0,
+        )
+        self.assertIsInstance(result, Understanding)
+        self.assertEqual(result.scope, "motiv")
+
+
+@unittest.skipUnless(chat_evidence is not None,
+                     "agent.chat_evidence is not implemented on this branch")
+class EvidencePortTests(unittest.IsolatedAsyncioTestCase):
+    class Stand:
+        def __init__(self, profile: dict, articles=None):
+            self.profile = profile
+            self.articles = articles or []
+            self.calls = []
+
+        async def read_profile(self):
+            self.calls.append("profile")
+            return self.profile
+
+        async def search_evidence_kb(self, query):
+            self.calls.append(("kb", query.topic, query.destination, query.aspect))
+            return self.articles
+
+    async def test_subscription_topup_is_exact_and_profile_read_once(self):
+        data = scenario("A12")
+        stand = self.Stand(profile_for(data))
+        bundle = await chat_evidence.collect_evidence(
+            _understanding(data, 0), TurnContext(), stand=stand,
+            now=datetime(2026, 12, 5, tzinfo=timezone.utc),
+        )
+        values = {fact.id: fact.display_value for fact in bundle.facts}
+        self.assertIn("60,00", values.get("minimum_topup", ""))
+        self.assertEqual(stand.calls.count("profile"), 1)
+
+    async def test_roaming_query_carries_country_and_aspect_without_raw_text(self):
+        data = scenario("A04")
+        stand = self.Stand(profile_for(data), KB_ARTICLES["roaming"])
+        bundle = await chat_evidence.collect_evidence(
+            _understanding(data, 1), TurnContext(), stand=stand,
+            now=datetime(2026, 12, 5, tzinfo=timezone.utc),
+        )
+        kb_calls = [call for call in stand.calls if isinstance(call, tuple)]
+        self.assertTrue(kb_calls)
+        self.assertEqual(kb_calls[0][1], "roaming")
+        self.assertEqual(kb_calls[0][2], "Турция")
+        self.assertEqual(kb_calls[0][3], "calls")
+        text = " ".join(article.excerpt for article in bundle.articles)
+        self.assertIsNone(re.search(r"\d+[.,]?\d*\s*(?:₽|руб)", text))
+
+
+class V2RouteTests(unittest.IsolatedAsyncioTestCase):
+    """End-to-end A-scenarios; activate once the integration branch wires v2."""
+
+    @staticmethod
+    def _v2_ready() -> bool:
+        return (
+            os.getenv("CHAT_DIALOG_V2", "").strip() in {"1", "true", "yes", "on"}
+            and dialog_turn is not None
+            and answer_composer is not None
+        )
+
+    class FakeStand:
+        async def token_password(self, username, password):
+            from types import SimpleNamespace
+            return SimpleNamespace(access_token=f"token-{username}", refresh_token=None, expires_in=600)
+
+        async def get_profile(self, token):
+            from types import SimpleNamespace
+            return SimpleNamespace(owner_id=token.removeprefix("token-"))
+
+    class FakeReader:
+        def __init__(self, profile: dict, articles=None):
+            self.profile = profile
+            self.articles = articles or []
+
+        async def read_profile(self):
+            return self.profile
+
+        async def search_kb(self, _topic):
+            return self.articles
+
+        async def search_evidence_kb(self, _query):
+            return self.articles
+
+    def _provider(self, turns: list[dict], *, fail: str | None = None):
+        """Stub both model calls at the provider boundary (no network).
+
+        The request payload carries the cleaned turn text (or menu topic), so the
+        stub can serve the matching turn instead of a fragile call counter.
+        """
+        async def provider(messages, *_args, **_kwargs):
+            content = "\n".join(str(item.get("content", "")) for item in messages)
+            try:
+                payload = json.loads(messages[-1]["content"])
+            except (ValueError, TypeError, KeyError, IndexError):
+                payload = {}
+            text = payload.get("text") or (payload.get("turn") or {}).get("text") or ""
+            turn = next(
+                (item for item in turns if (item.get("text") or "") == text),
+                next((item for item in turns if item.get("menu_topic")
+                      and (item.get("text") or "") == ""), turns[0]),
+            )
+            if "scope" in content and "act" in content:
+                if fail == "understanding":
+                    raise RuntimeError("provider unavailable")
+                reply = json.dumps(turn["understanding"], ensure_ascii=False)
+            else:
+                if fail == "draft":
+                    raise RuntimeError("provider unavailable")
+                reply = json.dumps(turn["draft"], ensure_ascii=False)
+            return {"choices": [{"message": {"content": reply}}], "model": "fixture", "usage": {}}
+        return provider
+
+    @staticmethod
+    def _events(response) -> list[dict]:
+        return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    async def _run(self, item: dict):
+        from contextlib import asynccontextmanager
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        import httpx
+
+        from agent import main, model_client
+        from agent.db import Database
+
+        origin = {"Origin": "http://localhost:3000"}
+        reader = self.FakeReader(profile_for(item))
+
+        @asynccontextmanager
+        async def open_reads(*_args, **_kwargs):
+            yield reader
+
+        def opener(*_args, **_kwargs):
+            return open_reads()
+
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "acceptance.db")
+            app = main.create_app(stand=self.FakeStand(), db=database, cookie_secure=False)
+            patchers = [patch.object(model_client, "_request_completion",
+                                     self._provider(item["turns"]))]
+            for name in ("open_stand_reads", "open_evidence_reads"):
+                if hasattr(main, name):
+                    patchers.append(patch.object(main, name, opener))
+            try:
+                for patcher in patchers:
+                    patcher.start()
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+                ) as client:
+                    login = await client.post("/api/session/login",
+                                              json={"username": "9000000001", "password": "test"},
+                                              headers=origin)
+                    self.assertEqual(login.status_code, 200)
+                    created = await client.post("/api/conversations", json={}, headers=origin)
+                    conversation_id = created.json()["id"]
+                    turn_events = []
+                    for turn in item["turns"]:
+                        payload = {"conversation_id": conversation_id}
+                        if turn.get("menu_topic"):
+                            payload["topic"] = turn["menu_topic"]
+                        else:
+                            payload["message"] = turn.get("text") or ""
+                        response = await client.post("/api/chat", json=payload, headers=origin)
+                        self.assertEqual(response.status_code, 200)
+                        events = self._events(response)
+                        self.assertTrue(events and events[0]["type"] == "status",
+                                        "status must arrive first")
+                        turn_events.append(events)
+                    reopened = await client.get(f"/api/conversations/{conversation_id}", headers=origin)
+                    self.assertEqual(reopened.status_code, 200)
+                    return turn_events, reopened.json()["messages"]
+            finally:
+                for patcher in patchers:
+                    patcher.stop()
+                database.close()
+
+    def _assert_turn(self, item: dict, index: int, events: list[dict]) -> None:
+        expectation = item["expect"].get("turns", [{}] * len(item["turns"]))[index]
+        payload = json.dumps(events, ensure_ascii=False)
+        for forbidden in expectation.get("forbidden", []):
+            self.assertNotIn(forbidden, payload, f"{item['id']} turn {index}: leaked {forbidden!r}")
+        self.assertNotIn("{{", payload)
+        self.assertNotIn("Traceback", payload)
+        self.assertNotIn("PRIVATE-PROFILE-MARKER", payload)
+        self.assertNotIn("Bearer ", payload)
+        self.assertNotIn("token=", payload)
+        for event in events:
+            for button in event.get("buttons", []):
+                self.assertIn(button.get("kind"), ALLOWED_BUTTON_KINDS)
+        messages = [event for event in events if event["type"] == "message"]
+        for message in messages:
+            self.assertNotRegex(message["text"], r"(?i)https?://")
+        if expectation.get("no_handoff"):
+            self.assertFalse(any(event["type"] == "handoff" for event in events))
+        if "handoff_count" in expectation:
+            self.assertEqual(sum(event["type"] == "handoff" for event in events),
+                             expectation["handoff_count"])
+        if expectation.get("outcome"):
+            completion = next((event for event in events if event["type"] == "completion"), None)
+            if completion is not None:
+                self.assertEqual(completion["outcome"], expectation["outcome"])
+        for fact_id, value in item["expect"].get("numbers", {}).items():
+            with self.subTest(fact=fact_id):
+                self.assertIn(value, payload, f"{item['id']}: expected {fact_id}={value}")
+
+    async def test_a01_a15_through_the_chat_route(self):
+        if not self._v2_ready():
+            self.skipTest("CHAT_DIALOG_V2 route is not wired on this branch")
+        for item in SCENARIOS:
+            with self.subTest(scenario=item["id"]):
+                turn_events, messages = await self._run(item)
+                for index, events in enumerate(turn_events):
+                    self._assert_turn(item, index, events)
+                roles = [message["role"] for message in messages]
+                self.assertEqual(roles[0], "assistant")
+                self.assertEqual(roles.count("user"), len(item["turns"]))
+                self.assertNotIn("buttons", json.dumps(messages, ensure_ascii=False))
+
+    async def test_foreign_and_unknown_conversation_share_the_same_404(self):
+        if not self._v2_ready():
+            self.skipTest("CHAT_DIALOG_V2 route is not wired on this branch")
+        # Covered by the existing v1 test as well; kept here for A09/A13.
+        self.skipTest("owner scoping is asserted by tests/test_chat_integration.py")
