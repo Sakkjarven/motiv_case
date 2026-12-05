@@ -42,10 +42,10 @@ class Dialog:
     ("Привет, балик?", "balance", "aspect", None),
     ("балааанс", "balance", "aspect", None),
     ("какая абон плата", "tariff", "charge_scope", "allowance_fee"),
-    ("как закинуть деньги", "payment", "payment_goal", "topup"),
+    ("как закинуть деньги", "payment", "payment_goal", "choose_amount"),
     ("списания по расписанию", "charges", "charge_scope", "scheduled"),
-    ("подписки", "services", "service_view", "paid"),
-    ("услуги", "services", "service_view", "all"),
+    ("подписки", "services", "service_view", "paid_subscriptions"),
+    ("услуги", "services", "service_view", "managed"),
     ("отключи только мелодию вместо гудка", "services", "service_name", "Мелодия вместо гудка"),
     ("закончились гигабайты", "internet", "package_exhausted", True),
     ("остатки ГБ, минут и SMS", "internet", "package_exhausted", False),
@@ -86,25 +86,25 @@ async def test_mixed_symptoms_call_details_and_payment_goal():
     dialog = Dialog()
     await dialog.say("Нет инета и звонков")
     assert [request.topic for request in dialog.reads[-1]] == ["internet", "calls"]
-    assert [focus.topic for focus in [dialog.context.focus, *dialog.context.related_focuses]] == ["internet", "calls"]
+    assert [focus.topic for focus in [dialog.context.focus, *dialog.context.related]] == ["internet", "calls"]
     assert "звонках" in (await dialog.say("А когда?")).events[0]["text"]
     await dialog.say("Про звонки")
     assert dialog.context.focus.topic == "calls"
-    assert not dialog.context.related_focuses
+    assert not dialog.context.related
     await dialog.say("Звонки не проходят")
     result = await dialog.say("Сегодня, из дома")
     assert dialog.reads[-1][0].slots.day == "today"
-    assert dialog.reads[-1][0].slots.call_place == "home"
+    assert dialog.reads[-1][0].slots.call_location == "home"
     assert result.outcome == "answered"
     await dialog.say("Пополнение", action_id="topup")
     payment = dialog.context.focus.id
     await dialog.say("Рассчитай сумму")
     assert dialog.reads[-1][0].refers_to == payment
-    assert dialog.reads[-1][0].slots.payment_goal == "calculate"
+    assert dialog.reads[-1][0].slots.payment_goal == "calculate_amount"
     assert (await dialog.say("Как списать?")).outcome == "needs_input"
     assert dialog.context.pending.kind == "payment_goal"
     await dialog.say("Оплатить абонплату")
-    assert dialog.reads[-1][0].slots.payment_goal == "calculate"
+    assert dialog.reads[-1][0].slots.payment_goal == "calculate_amount"
 
 
 @pytest.mark.asyncio
@@ -122,7 +122,7 @@ async def test_cooldown_reports_and_device_instructions_are_separate():
 
     dialog = Dialog(evidence)
     await dialog.say("Интернет пропал")
-    assert dialog.context.pending.kind == "cooldown"
+    assert dialog.context.pending.kind == "sim_cooldown"
     await dialog.say("Можно купить пакет?")
     assert dialog.reads[-1][0].slots.cooldown_check == "package_purchase"
     completed = await dialog.say("Проверку прошёл")
@@ -130,7 +130,7 @@ async def test_cooldown_reports_and_device_instructions_are_separate():
     assert any(check.source == "user_report" for check in dialog.context.checks)
     assert "всё ещё действует" in completed.events[0]["text"]
     await dialog.say("Ссылка из SMS не открывается")
-    assert dialog.reads[-1][0].slots.cooldown_check == "link_unavailable"
+    assert dialog.reads[-1][0].slots.cooldown_check == "sms_link_unavailable"
     assert dialog.context.pending.kind == "operator_confirmation"
     await dialog.say("Не")
     assert dialog.context.pending is None

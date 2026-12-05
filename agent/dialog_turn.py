@@ -94,6 +94,7 @@ DECLINE_ACTION = re.compile(
 )
 STOP = re.compile(r"\b(?:не\s+(?:надо|нужно|хочу|соглас\w*|соединя\w*|передава\w*|вызыва\w*|дела\w*)|отмен\w*|передумал\w*)\b")
 OPERATOR_ONLY = re.compile(r"\b(?:(?:верн\w*|возврат\w*).{0,55}\b(?:деньг\w*|платеж\w*)|перен(?:ести|ос\w*) номера?)\b")
+REFUND = re.compile(r"\b(?:верн\w*|возврат\w*).{0,55}\b(?:деньг\w*|платеж\w*)")
 NOT_HELPED = re.compile(r"\b(?:не\s+помогл[оаи]?|сеть\s+не\s+появилась|не\s+заработал[оаи]?|все еще нет сети)\b")
 HELPED = re.compile(r"\b(?:помогло|заработал[оаи]?)\b")
 APN = re.compile(r"\bapn\b|\bточк\w* доступа\b")
@@ -150,7 +151,13 @@ CALCULATE = re.compile(r"\b(?:рассчита\w*|посчита\w*)\s+(?:сум
 MELODY = re.compile(r"\bмелоди\w*\s+вместо\s+гудк\w*\b")
 NAMED_SERVICE = re.compile(r"\b(?:отключ\w*|подключ\w*|убер\w*)\s+(?:услуг\w*|подписк\w*|опци\w*)"
                            r"\s+[«\"]?(?P<name>[\w][^.!?,«»\"\n]{0,78})")
-CALL_DETAILS = re.compile(r"\b(?:сегодня|вчера|из дома|дома|везде)\b")
+CALL_LOCATIONS = {
+    "home": r"\b(?:из дома|дома)\b",
+    "work": r"\b(?:на работе|с работы)\b",
+    "outdoors": r"\b(?:на улице|с улицы)\b",
+    "everywhere": r"\bвезде\b",
+}
+CALL_DETAILS = re.compile(r"\b(?:сегодня|вчера)\b|" + "|".join(CALL_LOCATIONS.values()))
 COOLDOWN = re.compile(r"\bохлаждени\w*\b")
 DEVICE_TETHERING = re.compile(r"\b(?:разда\w*|разошар\w*|режим модема)\b")
 AMBIGUOUS_CHARGE = re.compile(r"(?:а )?как (?:списать|снять)(?: деньг[ии])?")
@@ -185,7 +192,7 @@ def clean_context(context: TurnContext) -> TurnContext:
     return context.model_copy(update={
         "history": list(reversed(history)), "checks": context.checks[-8:], "fact_refs": context.fact_refs[-12:],
         "focus": clean_focus(context.focus) if context.focus else None,
-        "related_focuses": [clean_focus(focus) for focus in context.related_focuses],
+        "related": [clean_focus(focus) for focus in context.related],
     })
 
 
@@ -270,8 +277,7 @@ def _request(intent: Intent, text: str, *, refers_to: str | None = None) -> Topi
             topic = "calls"
             slots.aspect = "calls"
         slots.day = "today" if "сегодня" in text else "yesterday" if "вчера" in text else None
-        slots.call_place = "home" if re.search(r"\b(?:из дома|дома)\b", text) else (
-            "everywhere" if re.search(r"\bвезде\b", text) else None)
+        slots.call_location = next((name for name, pattern in CALL_LOCATIONS.items() if re.search(pattern, text)), None)
     if intent in {Intent.INTERNET_DOWN, Intent.SLOW_INTERNET}:
         slots.symptom = "internet_down" if intent == Intent.INTERNET_DOWN else "slow"
     if intent == Intent.DEVICE_SETTINGS:
@@ -281,8 +287,6 @@ def _request(intent: Intent, text: str, *, refers_to: str | None = None) -> Topi
             slots.service_name = "режим модема"
     if intent == Intent.PACKAGE_LIMIT:
         slots.package_exhausted = bool(re.search(r"\b(?:кончил|законч|исчерпа)\w*", text))
-    if intent == Intent.PAYMENT_MISSING:
-        slots.payment_goal = "missing"
     if intent in {Intent.DEACTIVATE_SERVICE, Intent.ACTIVATE_SERVICE}:
         if MELODY.search(text):
             slots.service_name = "Мелодия вместо гудка"
@@ -316,7 +320,7 @@ def _local_requests(text: str) -> list[TopicRequest]:
                 hits[intent] = min(match.start(), hits.get(intent, len(clause)))
         if OPERATOR_ONLY.search(clause):
             hits.pop(Intent.DISPUTE_CHARGE, None)
-            if re.search(r"\b(?:верн\w*|возврат\w*)", clause):
+            if REFUND.search(clause):
                 requests.append(TopicRequest(topic="payment", intent=Intent.PAYMENT_MISSING, refers_to=None,
                                              slots=_slots(payment_goal="refund"), needs_articles=False))
         if re.search(r"\bнет\s+(?:инета|интернета)\s+и\s+звонков\b", clause):
@@ -328,7 +332,7 @@ def _local_requests(text: str) -> list[TopicRequest]:
             requests.append(TopicRequest(topic="charges", intent=Intent.CHARGE_DATE, refers_to=None,
                                          slots=_slots(charge_scope="scheduled"), needs_articles=False))
         if CALCULATE.search(clause) or TOPUP.search(clause.strip(" .,")):
-            goal = "calculate" if CALCULATE.search(clause) else "topup"
+            goal = "calculate_amount" if CALCULATE.search(clause) else "choose_amount"
             requests.append(TopicRequest(topic="payment", intent=None, refers_to=None,
                                          slots=_slots(payment_goal=goal), needs_articles=False))
             hits.pop(Intent.BALANCE, None)
@@ -337,17 +341,19 @@ def _local_requests(text: str) -> list[TopicRequest]:
             hits[Intent.DEACTIVATE_SERVICE] = melody.start()
         if not hits.keys() & {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}:
             view = None
-            if re.search(r"\bподписк\w*\b|\bплатн\w+ услуг\w*\b", clause):
-                view = "paid"
+            if re.search(r"\b(?:доступн\w*|нов\w*)\s+подписк\w*\b", clause):
+                view = "available_subscriptions"
+            elif re.search(r"\bподписк\w*\b|\bплатн\w+ услуг\w*\b", clause):
+                view = "paid_subscriptions"
             elif re.search(r"\b(?:включенн\w*|бесплатн\w*) услуг\w*\b", clause):
-                view = "included"
+                view = "tariff_included"
             elif re.search(r"\bуслуг\w*\b", clause):
-                view = "all"
+                view = "managed"
             if view and re.search(r"\bсписани\w*\b|\bсписал\w*\b", clause):
                 hits.pop(Intent.DISPUTE_CHARGE, None)
                 requests.append(TopicRequest(topic="charges", intent=Intent.DISPUTE_CHARGE, refers_to=None,
                                              slots=_request(Intent.DISPUTE_CHARGE, clause).slots.model_copy(
-                                                 update={"charge_scope": "subscription"}), needs_articles=False))
+                                                 update={"charge_scope": "paid_subscriptions"}), needs_articles=False))
             elif view:
                 requests.append(TopicRequest(topic="services", intent=None, refers_to=None,
                                              slots=_slots(service_view=view), needs_articles=False))
@@ -379,13 +385,16 @@ def _local_understanding(turn: TurnInput) -> Understanding:
     if _authorized_operator(turn, trusted_context=True):
         return Understanding(scope="motiv", act="operator_request", requests=requests[:3])
     if OPERATOR_ONLY.search(text):
+        if len(requests) == 1 and requests[0].slots.payment_goal == "refund":
+            # A standalone refund needs an operator, with no automatic payment lookup.
+            requests = []
         return Understanding(scope="motiv", act="new_request", requests=requests[:3])
     if BARE_OPERATOR.fullmatch(short) or _declined_pending(turn):
         return Understanding(scope="motiv", act="new_request", requests=[])
 
     step = pending.kind if pending else None
     choosing_service = step == "service_choice" or any(
-        item.intent == Intent.DEACTIVATE_SERVICE for item in turn.context.related_focuses
+        item.intent == Intent.DEACTIVATE_SERVICE for item in turn.context.related
     )
     if choosing_service and not requests and re.fullmatch(r"(?:только )?" + MELODY.pattern, short):
         return Understanding(scope="motiv", act="clarify_answer", requests=[
@@ -393,11 +402,11 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         ])
     if AMBIGUOUS_CHARGE.fullmatch(short):
         return Understanding(scope="motiv", act="new_request", requests=[])
-    if focus and focus.topic == "internet" and not requests and not turn.context.related_focuses:
+    if focus and focus.topic == "internet" and not requests and not turn.context.related:
         cooldown = None
-        if step == "cooldown" or COOLDOWN.search(text):
+        if step == "sim_cooldown" or COOLDOWN.search(text):
             if re.search(r"\bссылк\w*\b.{0,25}\bне откры\w*", text):
-                cooldown = "link_unavailable"
+                cooldown = "sms_link_unavailable"
             elif re.search(r"\b(?:прош[еёллаи]+|провер\w*|подтверд\w*)\b", text):
                 cooldown = "sms_completed"
             elif re.search(r"\b(?:куп\w*|подключ\w*|докуп\w*)\b.{0,25}\bпакет\w*\b", text):
@@ -405,7 +414,7 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         whitelist = []
         if re.search(r"\b(?:ru\s*tube|рутуб\w*)\b", text):
             whitelist.append("availability")
-        if not cooldown and step != "cooldown" and re.search(
+        if not cooldown and step != "sim_cooldown" and re.search(
             r"\bкогда(?:\s+(?:заработ\w*|сним\w*|восстанов\w*))?(?=\s*[?!.]|\s*$)", text
         ):
             whitelist.append("timeline")
@@ -416,11 +425,12 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         if whitelist:
             return Understanding(scope="motiv", act="followup", requests=[
                 TopicRequest(topic="internet", intent=Intent.INTERNET_DOWN, refers_to=focus.id,
-                             needs_articles=True, slots=_slots(service_name="белый список", whitelist_query=query,
+                             needs_articles=True, slots=_slots(service_name="белый список", device_topic="white_list",
+                                                               whitelist_query=query,
                                                                resource="rutube" if query == "availability" else None))
                 for query in whitelist
             ])
-    if step == "cooldown" and focus and any(
+    if step == "sim_cooldown" and focus and any(
         item.intent == Intent.ACTIVATE_SERVICE and "пакет" in text for item in requests
     ):
         item = _request(Intent.INTERNET_DOWN, text, refers_to=focus.id)
@@ -429,13 +439,13 @@ def _local_understanding(turn: TurnInput) -> Understanding:
     if step == "payment_goal":
         if re.fullmatch(r"(?:хочу )?оплат\w*(?: (?:абон\s*плат\w*|тариф\w*))?|абон\s*плат\w*", short):
             item = TopicRequest(topic="payment", intent=None, refers_to=pending.id,
-                                slots=_slots(payment_goal="calculate"), needs_articles=False)
+                                slots=_slots(payment_goal="calculate_amount"), needs_articles=False)
             return Understanding(scope="motiv", act="clarify_answer", requests=[item])
         if re.fullmatch(r"(?:за что(?: уже списал\w*)?|уже списал\w*)", short):
             item = _request(Intent.DISPUTE_CHARGE, text, refers_to=pending.id)
             return Understanding(scope="motiv", act="clarify_answer", requests=[item])
-    if step == "topic" and turn.context.related_focuses:
-        selected = next((item for item in (focus, *turn.context.related_focuses) if item and re.fullmatch(
+    if step == "topic" and turn.context.related:
+        selected = next((item for item in (focus, *turn.context.related) if item and re.fullmatch(
             r"(?:(?:про|об?|к|по)\s+)?(?:" + TOPIC_CHOICES.get(item.topic, "(?!)") + r")", short,
         )), None)
         if selected:
@@ -447,14 +457,14 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         item = _request(Intent.NO_CONNECTION, text, refers_to=focus.id)
         item.topic = focus.topic
         return Understanding(scope="motiv", act="clarify_answer", requests=[item])
-    if (not requests and not turn.context.related_focuses
+    if (not requests and not turn.context.related
             and re.fullmatch(r"(?:а )?(?:что это|за что|за какую из них|за какую)", short)):
         if subject := _charge_reference(turn.context):
             item = _request(Intent.DISPUTE_CHARGE, text, refers_to=subject)
             return Understanding(scope="motiv", act="followup", requests=[item])
-        if focus and focus.topic == "services" and focus.slots.service_view == "paid":
+        if focus and focus.topic == "services" and focus.slots.service_view == "paid_subscriptions":
             item = _request(Intent.DISPUTE_CHARGE, text, refers_to=focus.id)
-            item.slots.charge_scope = "subscription"
+            item.slots.charge_scope = "paid_subscriptions"
             return Understanding(scope="motiv", act="followup", requests=[item])
     result = _reported_result(text, step)
     if result and (step in {"apn_result", "airplane_mode_result"} or APN.search(text) or AIRPLANE.search(text)):
@@ -474,7 +484,7 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         if focus.topic == "charges" and re.fullmatch(r"(?:а\s+)?(?:(?:пред)?последн\w*|вчера|сегодня)", short):
             followup = _request(Intent.DISPUTE_CHARGE, text, refers_to=focus.id)
             return Understanding(scope="motiv", act="followup", requests=[followup])
-        if not requests and RELATIVE.fullmatch(short) and not turn.context.related_focuses:
+        if not requests and RELATIVE.fullmatch(short) and not turn.context.related:
             followup = _request(TOPIC_INTENT[focus.topic], text, refers_to=focus.id)
             if focus.topic == "tariff" and short.endswith("когда"):
                 # The only date in the tariff route is the next subscription charge.
@@ -484,7 +494,7 @@ def _local_understanding(turn: TurnInput) -> Understanding:
             return Understanding(scope="motiv", act="followup",
                                  requests=[_request(Intent.ROAMING, text, refers_to=focus.id)])
     if requests:
-        if focus and focus.topic == "payment" and len(requests) == 1 and requests[0].slots.payment_goal == "calculate":
+        if focus and focus.topic == "payment" and len(requests) == 1 and requests[0].slots.payment_goal == "calculate_amount":
             requests[0].refers_to = focus.id
             return Understanding(scope="motiv", act="followup", requests=requests)
         act = "clarify_answer" if pending and pending.kind == "symptom" and any(
@@ -539,7 +549,7 @@ def _validate_model(text: str, turn: TurnInput) -> Understanding:
     context = turn.context
     focus, pending = context.focus, context.pending
     refs = {fact.id for fact in context.fact_refs}
-    refs.update(item.id for item in (focus, pending, *context.related_focuses) if item)
+    refs.update(item.id for item in (focus, pending, *context.related) if item)
     user_sources = [turn.text]
     if focus:
         user_sources.extend(value for value in (focus.slots.destination, focus.slots.service_name) if value)
@@ -619,7 +629,7 @@ def _merge_requests(local: list[TopicRequest], proposed: list[TopicRequest]) -> 
 
 def _inherit(turn: TurnInput, understood: Understanding) -> Understanding:
     pending = turn.context.pending
-    focuses = [item for item in (turn.context.focus, *turn.context.related_focuses) if item]
+    focuses = [item for item in (turn.context.focus, *turn.context.related) if item]
     requests = []
     for candidate in understood.requests:
         refers_to = candidate.refers_to
@@ -636,6 +646,7 @@ def _inherit(turn: TurnInput, understood: Understanding) -> Understanding:
                 slots.pop("symptom", None)
             if slots.get("service_name") == "белый список" and not candidate.slots.whitelist_query:
                 slots.pop("service_name")
+                slots.pop("device_topic", None)
             if candidate.slots.day is not None and candidate.slots.charge_ordinal is None:
                 slots.pop("charge_ordinal", None)
             slots.update(candidate.slots.model_dump(exclude_none=True))
@@ -690,7 +701,7 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
     candidates = proposed.requests
     if local.requests and local.act == "new_request":
         topics = {item.topic for item in local.requests}
-        prior = {item.topic for item in (turn.context.focus, *turn.context.related_focuses) if item}
+        prior = {item.topic for item in (turn.context.focus, *turn.context.related) if item}
         candidates = [item for item in candidates if item.topic in topics or item.topic not in prior]
     requests = _merge_requests(local.requests, candidates)
     act = local.act if local.act in {"operator_request", "clarify_answer", "followup"} or local.requests and proposed.act in {
@@ -758,7 +769,7 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
         return _operator_offer("Настройка APN не помогла. Передать обращение оператору?")
     if not understood.requests and NOT_HELPED.search(text) and turn.context.checks:
         return _operator_offer("Проблема осталась после проверки. Передать обращение оператору?")
-    if any(item.slots.payment_goal == "refund" for item in understood.requests):
+    if REFUND.search(text):
         return _operator_offer("Возврат платежа оформляет оператор. Передать обращение?")
     if OPERATOR_ONLY.search(text) or understood.act == "operator_request":
         return _operator_offer("С этим вопросом поможет оператор. Передать ему обращение?")
@@ -787,7 +798,7 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
     connection = next((item for item in understood.requests
                        if item.topic in {"connection", "calls"} and item.slots.step_result is None), None)
     if connection and connection.intent == Intent.NO_CONNECTION:
-        if not (connection.slots.symptom or connection.slots.day or connection.slots.call_place):
+        if not (connection.slots.symptom or connection.slots.day or connection.slots.call_location):
             return _step("ask", "Что происходит: нет сети, не проходят исходящие или входящие звонки?", "symptom")
         if connection.slots.symptom == "no_network":
             return _step(
@@ -802,25 +813,26 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
     cooldown = next((item.slots.cooldown_check for item in understood.requests if item.slots.cooldown_check), None)
     cooling = any(fact.id == "internet_diagnosis" and COOLDOWN.search(_normalized(fact.display_value))
                   for fact in evidence.facts)
-    if cooldown == "link_unavailable":
+    if cooldown == "sms_link_unavailable":
         return _operator_offer("Если ссылка из SMS МОТИВ не открывается, передать обращение оператору?")
-    if cooling or next_step and COOLDOWN.search(_normalized(next_step.guidance)):
+    if cooling or next_step and (next_step.pending_kind == "sim_cooldown" or
+                                 COOLDOWN.search(_normalized(next_step.guidance))):
         if cooldown == "sms_completed":
             return _step("advise", "Проверка по ссылке пройдена по вашим словам. Охлаждение всё ещё действует по свежим данным. "
-                         "Следуйте указаниям из SMS МОТИВ. Если доступ не появится, можно обратиться к оператору.", "cooldown")
+                         "Следуйте указаниям из SMS МОТИВ. Если доступ не появится, можно обратиться к оператору.", "sim_cooldown")
         guidance = next_step.guidance if next_step else "Пройдите проверку по ссылке из SMS от МОТИВ."
-        return _step("advise", guidance, "cooldown")
+        return _step("advise", guidance, "sim_cooldown")
     if (next_step is None and any(item.slots.device_topic == "apn" for item in understood.requests)
             and _device_instruction(understood, evidence)):
         return _step("advise", "Проверьте, восстановился ли интернет после настройки APN.", "apn_result")
     if next_step is None:
         return None
-    if (connection and connection.slots.call_place and connection.slots.day and next_step.kind == "ask"
+    if (connection and connection.slots.call_location and connection.slots.day and next_step.kind == "ask"
             and re.search(r"\b(?:где|когда|в каком месте|в какое время)\b", _normalized(next_step.guidance))):
         return None
     if next_step.kind == "offer_operator":
         return _operator_offer(next_step.guidance)
-    pending_kind = {
+    pending_kind = next_step.pending_kind or {
         "ask": "other", "offer_service": "service_choice",
     }.get(next_step.kind)
     if next_step.kind == "ask" and "service_choice" in evidence.missing:
@@ -846,7 +858,7 @@ def _next_context(
 ) -> TurnContext:
     current = turn.context
     focus = current.focus
-    related = current.related_focuses
+    related = current.related
     checks = current.checks
     refs = current.fact_refs
     pending = None
@@ -870,6 +882,9 @@ def _next_context(
             if not continued_apn:
                 checks = []
         focus = _focus_for(request, current, previous=focus)
+    elif REFUND.search(_normalized(turn.text)):
+        focus = Focus(id=_new_context_id(), topic="payment", slots=_slots(payment_goal="refund"))
+        related, checks, refs = [], [], []
     elif understood.act in {"social", "off_topic"}:
         if understood.act == "off_topic" or CAPABILITIES.search(_normalized(turn.text)):
             focus, related, checks, refs = None, [], [], []
@@ -905,13 +920,13 @@ def _next_context(
         refs[fact.id] = fact.model_copy(update={"subject_ref": subject or fact.subject_ref})
     unique_checks = {(item.source, item.label, item.result): item for item in checks}
     return current.model_copy(update={
-        "revision": current.revision + 1, "focus": focus, "related_focuses": related, "pending": pending,
+        "revision": current.revision + 1, "focus": focus, "related": related, "pending": pending,
         "checks": list(unique_checks.values())[-8:], "fact_refs": list(refs.values())[-12:],
     })
 
 
 def _focus_for(request: TopicRequest, current: TurnContext, *, previous: Focus | None = None) -> Focus:
-    linked = next((item for item in (current.focus, *current.related_focuses)
+    linked = next((item for item in (current.focus, *current.related)
                    if item and item.topic == request.topic and item.id == request.refers_to
                    and all(getattr(item.slots, key) == getattr(request.slots, key)
                            for key in ("day", "charge_ordinal", "destination", "service_name"))), None)
@@ -957,7 +972,7 @@ def _fallback_text(turn: TurnInput, understood: Understanding, evidence: Evidenc
     if not parts:
         parts = [f"{fact.label}: {fact.display_value}." for fact in evidence.facts
                  if (fact.label, fact.display_value) not in rows]
-    explicit_device = any(item.slots.device_topic for item in understood.requests)
+    explicit_device = any(item.slots.device_topic in {"apn", "tethering"} for item in understood.requests)
     apn_step = bool(step and step.pending_kind == "apn_result")
     if explicit_device or apn_step:
         instruction = _device_instruction(understood, evidence, include_apn=apn_step)
@@ -1015,7 +1030,7 @@ def _handoff_event(turn: TurnInput, context: TurnContext, answer: RenderedAnswer
         "tariff": "Вопрос о тарифе.", "balance": "Вопрос о балансе.", "roaming": "Вопрос о роуминге.",
         "device": "Вопрос о настройках телефона.", "services": "Вопрос об услуге.",
     }
-    topic_text = " ".join(descriptions[item.topic] for item in (context.focus, *context.related_focuses)
+    topic_text = " ".join(descriptions[item.topic] for item in (context.focus, *context.related)
                           if item and item.topic in descriptions) or "Абонент просит помощи оператора."
     recent = [item.content for item in turn.context.history if item.role == "user"][-2:]
     details = " / ".join(recent)
@@ -1072,7 +1087,7 @@ async def run_turn(
         item for item in understood.requests
         if not item.slots.step_result and not (
             item.topic in {"connection", "calls"} and item.intent == Intent.NO_CONNECTION
-            and not (item.slots.symptom or item.slots.day or item.slots.call_place or item.slots.aspect)
+            and not (item.slots.symptom or item.slots.day or item.slots.call_location or item.slots.aspect)
         )
     ]
     evidence = EvidenceBundle()
@@ -1091,10 +1106,10 @@ async def run_turn(
     context = _next_context(turn, understood, evidence, step)
     fallback = _fallback_text(turn, understood, evidence, step, handoff)
     if understood.act == "social" or _declined_pending(turn) or (
-        step and (step.pending_kind in {"operator_confirmation", "payment_goal", "cooldown", "apn_result"}
+        step and (step.pending_kind in {"operator_confirmation", "payment_goal", "sim_cooldown", "apn_result"}
                   or not understood.requests)
     ) or any(item.slots.whitelist_query and step for item in understood.requests) or (
-        any(item.slots.device_topic for item in understood.requests) and not evidence.articles
+        any(item.slots.device_topic in {"apn", "tethering"} for item in understood.requests) and not evidence.articles
     ):
         # Small talk is resolved by the server: the composer model tends to
         # repeat the previous topic from the history instead of answering.
@@ -1118,7 +1133,7 @@ async def run_turn(
         outcome = "error"
     elif step and (
         step.detail.kind in {"ask", "offer_operator"}
-        or step.pending_kind in {"apn_result", "airplane_mode_result", "cooldown"}
+        or step.pending_kind in {"apn_result", "airplane_mode_result", "sim_cooldown"}
     ):
         outcome = "needs_input"
     else:
