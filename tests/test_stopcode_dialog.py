@@ -114,6 +114,20 @@ async def test_mixed_symptoms_call_details_and_payment_goal():
 
 
 @pytest.mark.asyncio
+async def test_payment_blocker_takes_precedence_over_device_advice():
+    reason = "Не удалось подтвердить оставшийся лимит пополнения."
+    dialog = Dialog(lambda requests, now: EvidenceBundle(
+        missing=["payment_limit_unknown"],
+        events=[{"type": "message", "text": reason}],
+        next_step=NextStep(kind="offer_operator", guidance="Передать обращение оператору?"),
+    ))
+    result = await dialog.say("Нет сети")
+    assert reason in result.events[0]["text"]
+    assert "авиарежим" not in result.events[0]["text"].lower()
+    assert dialog.context.pending.kind == "operator_confirmation"
+
+
+@pytest.mark.asyncio
 async def test_cooldown_reports_and_device_instructions_are_separate():
     def evidence(requests, now):
         slots = requests[0].slots

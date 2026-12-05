@@ -877,6 +877,10 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
     next_step = evidence.next_step
     if next_step and next_step.kind == "offer_topup":
         return ServerStep(next_step)
+    if next_step and next_step.kind == "offer_operator" and {
+        "payment_limit_unknown", "payment_limit_exceeded", "inconsistent_billing",
+    }.intersection(evidence.missing):
+        return _operator_offer(next_step.guidance)
     connection = next((item for item in understood.requests
                        if item.topic in {"connection", "calls"} and item.slots.step_result is None), None)
     if connection and connection.intent == Intent.NO_CONNECTION:

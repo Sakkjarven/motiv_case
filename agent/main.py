@@ -26,9 +26,10 @@ if __package__:
     from .stand_reads import KnowledgeTopic, _validate_base_url
     from .chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from .domain.billing import extract_billing, format_money
-    from .dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from .dialog_contracts import ActionId, ContextMessage, SaveTurn, TurnContext, TurnInput
     from .dialog_turn import (
-        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer,
+        clean_turn_text, run_turn,
     )
     from .model_client import complete
 else:
@@ -44,9 +45,10 @@ else:
     from stand_reads import KnowledgeTopic, _validate_base_url
     from chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from domain.billing import extract_billing, format_money
-    from dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from dialog_contracts import ActionId, ContextMessage, SaveTurn, TurnContext, TurnInput
     from dialog_turn import (
-        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer,
+        clean_turn_text, run_turn,
     )
     from model_client import complete
 
@@ -85,13 +87,13 @@ class ChatIn(BaseModel):
     history: list[HistoryItem] = Field(default_factory=list, max_length=20)
     conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
-    action_id: Literal["apn", "tethering", "package_exhausted", "package_remaining", "topup"] | None = None
+    action_id: ActionId | None = None
 
     @model_validator(mode="after")
     def one_input(self):
-        if (self.message is None) == (self.topic is None) and not (
-            self.action_id is not None and self.topic is None
-        ):
+        if self.action_id is not None and self.topic is not None:
+            raise ValueError("An action cannot be combined with a topic")
+        if self.action_id is None and (self.message is None) == (self.topic is None):
             raise ValueError("Exactly one of message or topic is required")
         if self.message is not None and not self.message.strip():
             raise ValueError("Empty message")
@@ -427,15 +429,6 @@ def _answer_text(event: dict) -> str:
     return ""
 
 
-MENU_ACTION_TEXT = {
-    "apn": "Как настроить точку доступа APN?",
-    "tethering": "Как раздать мобильный интернет?",
-    "package_exhausted": "Закончились гигабайты интернета",
-    "package_remaining": "Сколько осталось ГБ?",
-    "topup": "Пополнить баланс",
-}
-
-
 def _display_blocks(events):
     clean = conversations.sanitize_replika
     return [
@@ -511,7 +504,7 @@ async def _dialog_stream(body, request, authorization, session, context, respons
         )
     else:
         user_text = clean_turn_text(raw_text, context)
-        turn = TurnInput(text=user_text, menu_topic=body.topic, context=context)
+        turn = TurnInput(text=user_text, menu_topic=body.topic, context=context, action_id=body.action_id)
         ports = request.app.state.dialog_ports or _production_dialog_ports()
         result = await run_turn(
             turn, ports=ports,
@@ -543,7 +536,7 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
         raise HTTPException(status_code=401, detail="Требуется активная сессия абонента.")
 
     if body.action_id is not None:
-        body = body.model_copy(update={"message": MENU_ACTION_TEXT[body.action_id], "topic": None})
+        body = body.model_copy(update={"message": ACTION_TEXT[body.action_id]})
     context = None
     if conversation_id is not None:
         context = await repo.load_context(session.owner_id, conversation_id)
