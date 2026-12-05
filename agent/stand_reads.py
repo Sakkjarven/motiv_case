@@ -6,6 +6,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
+if __package__:
+    from .dialog_contracts import KnowledgeQuery
+else:
+    from dialog_contracts import KnowledgeQuery
+
 
 class KnowledgeTopic(StrEnum):
     ROAMING = "роуминг"
@@ -20,6 +25,93 @@ class StandProtocolError(RuntimeError):
 
 
 _BEARER = re.compile(r"Bearer ([A-Za-z0-9._~+/-]+={0,2})", re.IGNORECASE)
+
+_KB_TOPICS = {
+    "roaming": KnowledgeTopic.ROAMING.value,
+    "apn": KnowledgeTopic.APN.value,
+    "tethering": KnowledgeTopic.TETHERING.value,
+    "white_list": KnowledgeTopic.WHITE_LIST.value,
+    "sim_cooldown": KnowledgeTopic.SIM_COOLDOWN.value,
+    "calls": "мобильные звонки",
+    "device": "настройки телефона",
+    "tariff": "тарифы Мотив",
+}
+_KB_ASPECTS = {
+    "calls": "звонки", "internet": "интернет", "sms": "SMS",
+    "tariff": "тариф", "balance": "баланс",
+}
+
+# Exact names and common variants recognized by the chat. An unrecognized
+# destination is a clarification, never a free-form search term.
+_COUNTRY_FORMS = {
+    "Абхазия": "Абхазию Абхазии Abkhazia",
+    "Австралия": "Австралию Австралии Australia",
+    "Австрия": "Австрию Австрии Austria",
+    "Азербайджан": "Азербайджане Azerbaijan",
+    "Армения": "Армению Армении Armenia",
+    "Беларусь": "Беларуси Белоруссия Белоруссию Белоруссии Belarus",
+    "Великобритания": "Великобританию Великобритании Англия Англию Англии UK",
+    "Венгрия": "Венгрию Венгрии Hungary",
+    "Вьетнам": "Вьетнаме Vietnam",
+    "Германия": "Германию Германии Germany",
+    "Греция": "Грецию Греции Greece",
+    "Грузия": "Грузию Грузии Georgia",
+    "Египет": "Египте Egypt",
+    "Израиль": "Израиле Israel",
+    "Индия": "Индию Индии India",
+    "Индонезия": "Индонезию Индонезии Indonesia",
+    "Испания": "Испанию Испании Spain",
+    "Италия": "Италию Италии Italy",
+    "Казахстан": "Казахстане Kazakhstan",
+    "Катар": "Катаре Qatar",
+    "Кипр": "Кипре Cyprus",
+    "Кыргызстан": "Кыргызстане Киргизия Киргизии Киргизию Kyrgyzstan",
+    "Китай": "Китае China",
+    "Куба": "Кубу Кубе Cuba",
+    "Мальдивы": "Мальдивах Maldives",
+    "ОАЭ": "Эмираты UAE",
+    "Россия": "Россию России РФ Russia",
+    "Сербия": "Сербию Сербии Serbia",
+    "США": "USA",
+    "Таджикистан": "Таджикистане Tajikistan",
+    "Таиланд": "Таиланде Тайланд Тайланде Thailand",
+    "Тунис": "Тунисе Tunisia",
+    "Турция": "Турцию Турции Турецкая_Республика Turkey Türkiye",
+    "Узбекистан": "Узбекистане Uzbekistan",
+    "Финляндия": "Финляндию Финляндии Finland",
+    "Франция": "Францию Франции France",
+    "Черногория": "Черногорию Черногории Montenegro",
+    "Чехия": "Чехию Чехии Czechia",
+    "Шри-Ланка": "Шри-Ланку Шри-Ланке Sri_Lanka",
+    "Южная Корея": "Южную_Корею Южной_Корее South_Korea",
+    "Япония": "Японию Японии Japan",
+}
+_COUNTRY_NAMES = {
+    form.replace("_", " ").casefold(): name
+    for name, variants in _COUNTRY_FORMS.items()
+    for form in (name, *variants.split())
+}
+_COUNTRY_NAMES.update({
+    "объединенные арабские эмираты": "ОАЭ",
+    "объединённых арабских эмиратах": "ОАЭ",
+    "united arab emirates": "ОАЭ",
+    "united kingdom": "Великобритания",
+    "united states": "США",
+})
+_COUNTRY_MENTION = re.compile(
+    r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(_COUNTRY_NAMES, key=len, reverse=True))) + r")(?![\w-])",
+)
+
+
+def canonical_kb_country(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = " ".join(value.casefold().split())
+    return _COUNTRY_NAMES.get(re.sub(r"^(?:в|во|на) ", "", name))
+
+
+def kb_countries_in(text: str) -> set[str]:
+    return {_COUNTRY_NAMES[match.group()] for match in _COUNTRY_MENTION.finditer(text.casefold())}
 
 
 def is_bearer(header: str | None) -> bool:
@@ -49,10 +141,29 @@ class StandReads:
         if not isinstance(topic, KnowledgeTopic):
             raise TypeError("expected a supported knowledge topic")
         response = await self._client.get("/kb/search", params={"q": topic.value, "limit": 3})
-        articles = self._object(response).get("results")
+        return self._articles(response, 3)
+
+    async def search_evidence_kb(self, query: KnowledgeQuery) -> list[dict]:
+        if not isinstance(query, KnowledgeQuery):
+            raise TypeError("expected a KnowledgeQuery")
+        query = KnowledgeQuery.model_validate(query.model_dump())
+        country = canonical_kb_country(query.destination)
+        if query.destination is not None and (query.topic != "roaming" or country is None):
+            raise ValueError("unsupported country for knowledge search")
+        origin = _validate_base_url(str(self._client.base_url))
+        terms = (_KB_TOPICS[query.topic], _KB_ASPECTS.get(query.aspect), country)
+        search = " ".join(term for term in terms if term)
+        response = await self._client.get(
+            f"{origin}/kb/search", params={"q": search, "limit": query.limit}, follow_redirects=False,
+        )
+        return self._articles(response, query.limit)
+
+    @staticmethod
+    def _articles(response: httpx.Response, limit: int) -> list[dict]:
+        articles = StandReads._object(response).get("results")
         if not isinstance(articles, list) or not all(isinstance(item, dict) for item in articles):
             raise StandProtocolError("invalid knowledge search result")
-        return articles[:3]
+        return articles[:limit]
 
     @staticmethod
     def _object(response: httpx.Response) -> dict:

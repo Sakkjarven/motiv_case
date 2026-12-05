@@ -61,7 +61,8 @@ def _sum_volumes(values: list[Decimal | None]) -> Decimal | None:
         return sum(nonzero, Decimal(0))
 
 
-def _internet_gb(packs: Any) -> Decimal | None:
+def remaining_volume(packs: Any, requested_unit: str) -> Decimal | None:
+    """Sum a complete set of pack balances for a documented unit."""
     if not isinstance(packs, list):
         return None
     volumes = []
@@ -70,10 +71,10 @@ def _internet_gb(packs: Any) -> Decimal | None:
         if not isinstance(unit, str):
             return None
         unit = unit.strip().casefold()
-        if unit == "гб":
+        if unit == requested_unit:
             volumes.append(decimal_value(row.get("volume")))
-        elif unit not in {"мин", "sms"}:
-            # An unfamiliar pack may contain data; its contribution is unknown.
+        elif unit not in {"гб", "мин", "sms"}:
+            # An unfamiliar pack may contain the requested resource.
             return None
     return _sum_volumes(volumes)
 
@@ -140,7 +141,7 @@ def extract_billing(profile: Mapping) -> BillingFacts:
         if all(x is not None for x in amounts):
             balance = sum(amounts)
 
-    gb = _internet_gb(billing.get("resourcePack"))
+    gb = remaining_volume(billing.get("resourcePack"), "гб")
 
     services = _mapping(billing.get("services"))
     active = set()
