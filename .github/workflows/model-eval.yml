@@ -1,6 +1,7 @@
 name: Model evaluation
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - codex/model-eval
@@ -35,14 +36,10 @@ jobs:
           path: offline-holdout.json
           if-no-files-found: error
 
-  live-model-smoke:
-    if: contains(github.event.head_commit.message, '[model-smoke]')
+  gigachat-smoke:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[gigachat-smoke]')
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      LLM_BASE_URL: http://127.0.0.1:11434/v1
-      LLM_MODEL: qwen2.5:1.5b
-      LLM_API_KEY: ''
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -52,28 +49,28 @@ jobs:
           cache-dependency-path: agent/requirements.txt
       - name: Install agent dependencies
         run: python -m pip install -r agent/requirements.txt
-      - name: Start Ollama and load the public model
+      - name: Compare local rules with GigaChat-2
+        env:
+          LLM_BASE_URL: https://api.giga.chat/v1
+          LLM_MODEL: GigaChat-2
+          LLM_API_KEY: ${{ secrets.GIGACHAT_API_KEY }}
         run: |
-          docker run -d --name motiv-ollama -p 127.0.0.1:11434:11434 \
-            -e OLLAMA_KEEP_ALIVE=15m ollama/ollama:0.6.8
-          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:11434/api/tags > /dev/null
-          docker exec motiv-ollama ollama pull "$LLM_MODEL"
-          jq -cn --arg model "$LLM_MODEL" '{model:$model,keep_alive:"15m"}' \
-            | curl -fsS --max-time 120 http://127.0.0.1:11434/api/generate \
-              -H 'Content-Type: application/json' --data-binary @- > /dev/null
-      - name: Compare local rules with the model on the synthetic holdout
-        run: python -m eval.run compare --split holdout --output live-comparison.json
-      - name: Report model outcomes
+          if [ -z "$LLM_API_KEY" ]; then
+            echo "::error::This run needs the GIGACHAT_API_KEY repository secret."
+            exit 2
+          fi
+          python -m eval.run compare --split holdout --output gigachat-comparison.json
+      - name: Report GigaChat outcomes
         if: always()
         run: |
-          if [ -f live-comparison.json ]; then
+          if [ -f gigachat-comparison.json ]; then
             jq '{n,provider_verified,rules_f1:.rules.quality.macro_f1,model_f1:.llm.quality.macro_f1,
                  macro_f1_change,provider_statuses:.llm.provider_statuses,classifier_ms:.llm.classifier_ms,
-                 usage:.llm.token_usage}' live-comparison.json
+                 usage:.llm.token_usage}' gigachat-comparison.json
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: live-model-comparison
-          path: live-comparison.json
-          if-no-files-found: warn
+          name: gigachat-comparison
+          path: gigachat-comparison.json
+          if-no-files-found: ignore
