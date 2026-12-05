@@ -15,6 +15,34 @@ from test_billing_domain import profile, offer
 
 
 class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tariff_question_includes_actual_fee(self):
+        data = json.loads((Path(__file__).parents[1] / 'agent/tests/fixtures/profile_restriction.json').read_text('utf8'))
+        for fee, expected in [('313', '313,00 ₽'), ('0', '0,00 ₽'), (None, 'Нет данных')]:
+            data['roaming']['tariff']['constructor']['abon'] = fee
+            _, events, calls = await self.request({'message': 'Сколько стоит мой тариф?'}, data)
+            self.assertEqual(calls, ['GET /profile'])
+            rows = {r['label']: r['value'] for r in events[-1]['rows']}
+            self.assertEqual(rows, {'Тариф': 'Свой тариф Свердловская', 'Абонплата': expected})
+
+    async def test_distinct_answers_on_same_restricted_profile(self):
+        data = json.loads((Path(__file__).parents[1] / 'agent/tests/fixtures/profile_restriction.json').read_text('utf8'))
+        for query, answer, expected_calls in [
+            ('Не работает интернет', 'ограничен доступ', ['GET /profile']),
+            ('Медленно работает интернет', 'Какие сайты', ['GET /profile']),
+            ('Сколько осталось интернета?', 'Остаток', ['GET /profile']),
+            ('Как раздать интернет?', 'инструкции', ['GET /kb/search']),
+            ('Интернет', 'хотите узнать', []),
+            ('За что оплатили?', 'Свой тариф Свердловская', ['GET /profile']),
+            ('Последнее пополнение', 'пополнение в истории', ['GET /profile']),
+        ]:
+            with self.subTest(query=query):
+                _, events, calls = await self.request({'message': query}, data)
+                self.assertEqual(calls, expected_calls)
+                output = json.dumps(events, ensure_ascii=False)
+                self.assertIn(answer, output)
+                self.assertNotIn('…', output)
+                self.assertNotIn('...', output)
+
     async def request(self, body, data):
         calls = []
 

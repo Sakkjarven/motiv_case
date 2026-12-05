@@ -545,7 +545,15 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
           onOperator={() => { closeHistory(); setQuestionContext(''); send('Соедините с оператором', undefined, ''); }} />
       )}
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
-        onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Оплата подтверждена стендом. Проверьте обновлённый баланс или повторите диагностику.' }); onProfileChanged?.(); }} />}
+        onDone={(payment) => {
+          setTopUp(null);
+          const value = Number(payment.amount_rub);
+          const amount = Number.isFinite(value) && value >= 1
+            ? new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' }).format(value) : '';
+          push({ role: 'assistant', system: true,
+            text: amount ? `Пополнение баланса на ${amount} подтверждено.` : 'Пополнение баланса подтверждено.' });
+          onProfileChanged?.();
+        }} />}
       {sheet && <ServiceSheet button={sheet} onDone={onServiceDone} onClose={() => setSheet(null)} />}
     </>
   );
