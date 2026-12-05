@@ -241,6 +241,30 @@ def _is_plain(text: str) -> bool:
     )
 
 
+def safe_instruction(articles: list[ArticleExcerpt], topic: str) -> str | None:
+    """Pick a user-facing, topic-specific line from the evidence supplied by KB."""
+    pattern = (r"\bapn\b|точк\w* доступа" if topic == "apn" else
+               r"разда\w* интернет\w*|режим модема|точк\w* доступа wi-fi")
+    apn_host = r"(?<![\w.-])inet\.ycc\.ru(?![\w-]|\.\w)"
+    negative = r"\b(?:устарев\w*|не\s+(?:ввод\w*|использ\w*|указыва\w*|подходит))\b"
+    for article in articles:
+        for line in re.split(r"\n+|(?<=[.!?])\s+(?=[А-ЯЁA-Z])", article.excerpt):
+            line = " ".join(line.split())
+            if not re.search(pattern, line, re.I) or _STAFF_COPY.search(line):
+                continue
+            if topic == "apn" and re.search(apn_host, line, re.I):
+                without_apn = re.sub(apn_host, "APN", line, flags=re.I)
+                if (_is_plain(without_apn) and not _PRIVATE_REQUEST.search(without_apn)
+                        and not re.search(negative, without_apn, re.I)):
+                    return "Для мобильного интернета укажите точку доступа APN: inet.ycc.ru."
+            if 0 < len(line) <= 240 and _is_plain(line) and not (
+                _PRIVATE_REQUEST.search(line) or re.search(r"\d", line) or _unverified_assertion(line)
+            ) and re.search(r"\b(?:откройте|выберите|укажите|введите|перейдите|включите|отключите|проверьте)\b",
+                            line, re.I):
+                return line
+    return None
+
+
 def _unverified_assertion(text: str) -> bool:
     for clause in re.split(r"[.!?;\n]|,\s*(?:но|зато|а|однако|поэтому)\b", text, flags=re.I):
         for claim in _ASSERTION.finditer(clause):
@@ -302,7 +326,8 @@ def _matches_subject(fact: Fact, request: AnswerInput) -> bool:
         return True
 
     context = request.turn.context
-    references = {old.id: old.subject_ref for old in context.fact_refs if old.subject_ref}
+    references = {ref: old.subject_ref for old in context.fact_refs if old.subject_ref
+                  for ref in (old.id, old.subject_ref)}
     if context.focus and context.focus.topic == topic:
         # Focus IDs identify the dialog object; evidence subject IDs identify
         # the tariff, operation or service previously shown for that object.
@@ -318,7 +343,7 @@ def _matches_subject(fact: Fact, request: AnswerInput) -> bool:
     expected_subjects = {
         references[item.refers_to] for item in request.understanding.requests
         if item.topic == topic and item.refers_to in references
-        and not (item.slots.charge_ordinal or item.slots.service_name)
+        and not (item.slots.charge_ordinal or item.slots.day or item.slots.service_name)
     }
     return not expected_subjects or fact.subject_ref in expected_subjects
 

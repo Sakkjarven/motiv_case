@@ -11,7 +11,7 @@ from agent import main
 from agent.conversations import SqliteConversationRepository
 from agent.db import Database
 from agent.dialog_contracts import (
-    Check, ContextMessage, EvidenceBundle, Fact, Focus, NextStep, Pending,
+    ArticleExcerpt, Check, ContextMessage, EvidenceBundle, Fact, Focus, NextStep, Pending,
     RenderedAnswer, Slots, TurnContext, TurnInput,
 )
 from agent.dialog_turn import DialogPorts, understand
@@ -178,6 +178,8 @@ async def demo(monkeypatch, tmp_path):
         if Intent.DEVICE_SETTINGS in intents:
             return EvidenceBundle(
                 checks=checks, next_step=NextStep(kind="advise", guidance="Проверьте APN."),
+                articles=[ArticleExcerpt(article_id="apn", title="Настройки APN",
+                                         excerpt="Укажите точку доступа APN: inet.ycc.ru.")],
                 events=[
                     {"type": "message", "text": "Проверьте APN.", "buttons": [
                         {"kind": "reply", "label": "Не помогло",
@@ -333,6 +335,7 @@ async def test_apn_failure_offers_operator_and_explicit_request_reuses_real_chec
     setup = await send(client, chat_id, "Настройки APN")
     assert [event["type"] for event in setup] == ["status", "message", "completion"]
     assert setup[1]["buttons"] == [{"kind": "reply", "label": "Не помогло", "text": "Не помогло"}]
+    assert "inet.ycc.ru" in setup[1]["text"]
     assert repo.commands[-1].context.pending.kind == "apn_result"
     failure = await send(client, chat_id, "Не помогло")
     assert [event["type"] for event in failure] == ["status", "message", "completion"]

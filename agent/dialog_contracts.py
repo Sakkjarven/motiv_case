@@ -29,7 +29,7 @@ ActionId = Literal["apn", "tethering", "package_exhausted", "package_remaining",
 Outcome = Literal["answered", "needs_input", "off_topic", "handoff", "error"]
 PendingKind = Literal[
     "symptom", "destination", "apn_result", "airplane_mode_result", "operator_confirmation",
-    "service_choice", "topic", "other", "sim_cooldown", "call_details",
+    "service_choice", "service_catalog", "topic", "other", "sim_cooldown", "call_details",
 ]
 
 
