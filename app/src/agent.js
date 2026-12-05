@@ -33,6 +33,8 @@
 //   { "kind": "handoff", "label": "Позвать оператора", "summary": "…" }
 // ============================================================================
 
+import { chatPreview, previewEvents } from './chatPreview';
+
 const AGENT_URL = process.env.REACT_APP_AGENT_URL || '';
 
 /**
@@ -40,6 +42,10 @@ const AGENT_URL = process.env.REACT_APP_AGENT_URL || '';
  * @param {{message: string, history: Array<{role: string, content: string}>, token: string}} ctx
  */
 export async function* runAgent(ctx) {
+  if (chatPreview) {
+    yield* previewEvents(ctx);
+    return;
+  }
   if (AGENT_URL) {
     yield* remoteAgent(ctx);
     return;
@@ -67,11 +73,11 @@ export async function proactiveHint({ profile, token }) {
 }
 
 // --- удалённый агент: SSE или JSON ---
-async function* remoteAgent({ message, history, token }) {
+async function* remoteAgent({ message, topic, history, token }) {
   const r = await fetch(AGENT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify({ message, ...(topic && { topic }), history }),
   });
   if (!r.ok) throw new Error(`Агент ответил ${r.status}`);
   const ctype = r.headers.get('content-type') || '';

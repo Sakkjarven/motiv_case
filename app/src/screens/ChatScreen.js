@@ -1,12 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
 import { getToken, handoff, withToken } from '../stand';
-import { IconBack, IconBot, IconSend, IconCopy, IconCheck } from '../icons';
+import { IconBack, IconSend, IconCopy, IconCheck } from '../icons';
 import Hourglass from '../components/Hourglass';
 import ServiceSheet from '../components/ServiceSheet';
 import TopUpSheet from '../components/TopUpSheet';
 
-const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
+import ChatHistoryPanel from '../components/ChatHistoryPanel';
+import VoiceInput from '../components/VoiceInput';
+import { chatPreview } from '../chatPreview';
+
+import { chatSections, questionMenus, questionPrompts, greeting as GREETING } from '../chatMenu';
+
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
 const nid = () => `${Date.now()}-${seq++}`;
@@ -32,7 +37,7 @@ const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i
 const asHistoryText = (m) => m.text
   || (m.card ? [m.card.title, ...(m.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
 
-export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChanged }) {
+export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,12 +46,22 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
   const [topUp, setTopUp] = useState(null);         // кнопка пополнения { kind: 'topup', amount }
   const [sheet, setSheet] = useState(null);         // кнопка услуги, для которой открыт диалог подтверждения
   const [copiedId, setCopiedId] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [menuTrail, setMenuTrail] = useState([]);
+  const [questionContext, setQuestionContext] = useState('');
+  const [chats, setChats] = useState([]);
+  const [chatId, setChatId] = useState(nid);
+  const historyButton = useRef(null);
+  const inputRef = useRef(null);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const endRef = useRef(null);
-  const seeded = useRef(false);
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, waiting]);
+  useEffect(() => {
+    if (!active) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    endRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'end' });
+  }, [messages, waiting, active]);
 
   const push = (m) => setMessages((prev) => [...prev, { id: nid(), time: now(), ...m }]);
   const patch = (id, fn) => setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)));
@@ -62,12 +77,12 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
     }
   };
 
-  const send = useCallback(async (raw) => {
+  const send = useCallback(async (raw, topic, context = questionContext) => {
     const text = (raw !== undefined ? raw : input).trim();
     if (!text || busy) return;
     setInput('');
     const history = messagesRef.current
-      .filter((m) => !m.steps && !m.system && (m.role === 'user' || m.role === 'assistant'))
+      .filter((m) => !m.steps && !m.system && !m.navigation && (m.role === 'user' || m.role === 'assistant'))
       .map((m) => ({ role: m.role, content: asHistoryText(m) }))
       .filter((m) => m.content);
     push({ role: 'user', text });
@@ -82,7 +97,7 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
     let stepsId = null;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
     try {
-      for await (const ev of runAgent({ message: text, history, token: getToken() })) {
+      for await (const ev of runAgent({ message: context ? `${context}. ${text}` : text, topic, history, token: getToken() })) {
         setWaiting(false);
         if (!ev || !ev.type) continue;
         if (ev.type === 'status') {
@@ -113,18 +128,57 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
       setWaiting(false);
       setBusy(false);
     }
-  }, [input, busy, persona]);
+  }, [input, busy, persona, questionContext]);
 
   useEffect(() => {
-    if (seed && !seeded.current) {
-      seeded.current = true;
-      send(seed);
-      onConsumeSeed?.();
-    }
-  }, [seed, send, onConsumeSeed]);
+    if (!seed || !active || busy) return;
+    onConsumeSeed?.();
+    send(seed);
+  }, [seed, active, busy, send, onConsumeSeed]);
 
+  const showMenu = (title, buttons, trail) => {
+    setMenuTrail(trail);
+    setQuestionContext('');
+    push({ role: 'assistant', text: title, menu: true, navigation: true,
+      buttons: [...buttons, { kind: 'menuBack', label: 'Назад' }, { kind: 'sections', label: 'Все темы' }] });
+  };
   const onButton = (b) => {
-    if (b.kind === 'reply') send(b.text || b.label);
+    if (busy) return;
+    if (b.kind === 'section') {
+      const section = chatSections.find((item) => item.label === b.label);
+      if (!section) return;
+      push({ role: 'user', text: b.label, navigation: true });
+      showMenu('Что вас интересует?', section.questions.map((label) => ({
+          kind: label === 'Описать свой вопрос' ? 'compose' : 'reply',
+          label,
+          text: label === 'Медленно работает' ? 'Медленно работает интернет' : label,
+        })), [b.label]);
+    } else if (b.kind === 'menuBack') {
+      if (menuTrail.length > 1) onButton({ kind: 'section', label: menuTrail[0] });
+      else onButton({ kind: 'sections' });
+    } else if (b.kind === 'sections') {
+      setMenuTrail([]);
+      setQuestionContext('');
+      push({ ...GREETING, id: nid(), navigation: true });
+    } else if (b.kind === 'compose') {
+      setQuestionContext('');
+      push({ role: 'assistant', text: 'Опишите свой вопрос. Я помогу разобраться.', navigation: true });
+      inputRef.current?.focus();
+    } else if (b.kind === 'reply' && questionMenus[b.label]) {
+      push({ role: 'user', text: b.label, navigation: true });
+      showMenu(b.label, questionMenus[b.label].map((label) => ({
+        kind: 'reply', label, text: `${b.label}: ${label}`,
+      })), [menuTrail[0], b.label]);
+    } else if (b.kind === 'reply' && questionPrompts[b.label]) {
+      push({ role: 'user', text: b.label, navigation: true });
+      setQuestionContext(b.text || b.label);
+      push({ role: 'assistant', text: questionPrompts[b.label], navigation: true });
+      inputRef.current?.focus();
+    } else if (b.kind === 'reply') {
+      setQuestionContext('');
+      send(b.text || b.label, undefined, '');
+    }
+    else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции на стенде отключены.' });
     else if (b.kind === 'link' && b.url) window.open(withToken(b.url), '_blank', 'noopener');
     else if (b.kind === 'topup') setTopUp(b);
     else if (b.kind === 'service') setSheet(b);
@@ -143,7 +197,49 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const clear = () => { setMessages([]); setPersona('assistant'); setInput(''); };
+  const currentChat = () => ({
+    id: chatId,
+    title: chats.find((chat) => chat.id === chatId)?.title || messages.find((m) => m.role === 'user')?.text.slice(0, 60) || 'Новый чат',
+    updated: now(),
+    messages: messages.filter((m) => !m.steps).map((m) => ({ ...m, buttons: undefined })),
+    persona,
+  });
+  const visibleChats = messages.length && !chats.some((chat) => chat.id === chatId)
+    ? [currentChat(), ...chats] : chats;
+  const closeHistory = () => {
+    setHistoryOpen(false);
+    historyButton.current?.focus();
+  };
+  const openChat = (id) => {
+    if (busy) return;
+    if (id === chatId) { closeHistory(); return; }
+    const selected = chats.find((chat) => chat.id === id);
+    if (messages.length) {
+      const current = currentChat();
+      setChats((prev) => [current, ...prev.filter((chat) => chat.id !== current.id)]);
+    }
+    setChatId(selected?.id || nid());
+    setMenuTrail([]);
+    setQuestionContext('');
+    setMessages(selected?.messages || []);
+    setPersona(selected?.persona || 'assistant');
+    setInput('');
+    closeHistory();
+  };
+  const renameChat = (id, title) => {
+    setChats(visibleChats.map((chat) => chat.id === id ? { ...chat, title } : chat));
+  };
+  const deleteChat = (id) => {
+    setChats((prev) => prev.filter((chat) => chat.id !== id));
+    if (id === chatId) {
+      setChatId(nid());
+      setMenuTrail([]);
+      setQuestionContext('');
+      setMessages([]);
+      setPersona('assistant');
+      setInput('');
+    }
+  };
 
   return (
     <>
@@ -156,24 +252,15 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
           <div className="conv-name">{persona === 'operator' ? 'Оператор поддержки' : 'Виртуальный ассистент'}</div>
           <div className="conv-status online">● {persona === 'operator' ? 'Оператор в курсе вашего вопроса' : 'Онлайн'}</div>
         </div>
-        {messages.length > 0 && <button className="conv-clear" onClick={clear}>Очистить</button>}
+        <button ref={historyButton} type="button" className="chat-icon-btn chat-history-toggle"
+          onClick={() => setHistoryOpen(true)} aria-label="История чатов" aria-expanded={historyOpen}>
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        </button>
       </div>
 
-      <div className="screen-body chat-body">
-        {messages.length === 0 && !waiting && (
-          <div className="chat-empty">
-            <div className="chat-empty-ic"><IconBot /></div>
-            <div>
-              <div className="chat-empty-tt">Чем помочь?</div>
-              <div className="chat-empty-sub">Опишите проблему со связью, интернетом или списанием — разберёмся вместе</div>
-            </div>
-            <div className="chips">
-              {SUGGESTED.map((s) => <button key={s} className="chip" onClick={() => send(s)}>{s}</button>)}
-            </div>
-          </div>
-        )}
-
-        {messages.map((m) => {
+      <div className="screen-body chat-body" role="log" aria-label="Переписка">
+        {[GREETING, ...messages].map((m) => {
           if (m.steps) {
             return (
               <div key={m.id} className="diag-steps">
@@ -191,7 +278,7 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
           const isUser = m.role === 'user';
           return (
             <React.Fragment key={m.id}>
-              <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '')}>
+              <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '') + (m.menu ? ' chat-greeting' : '')}>
                 {m.card ? (
                   <div className="kv-card">
                     {m.card.title && <div className="kv-title">{m.card.title}</div>}
@@ -210,9 +297,9 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
                     ))}
                   </div>
                 )}
-                <span className="t">{m.time}</span>
+                {m.time && <span className="t">{m.time}</span>}
               </div>
-              {!isUser && !m.system && (
+              {!isUser && !m.system && m !== GREETING && (
                 <div className="msg-actions">
                   <button className={'msg-action' + (copiedId === m.id ? ' done' : '')} onClick={() => copy(m)}>
                     {copiedId === m.id ? <IconCheck /> : <IconCopy />}
@@ -229,13 +316,22 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
       </div>
 
       <div className="inputbar">
-        <input type="text" value={input} onChange={(e) => setInput(e.target.value)}
+        <input ref={inputRef} aria-label="Сообщение" type="text" value={input} onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()} placeholder="Задайте свой вопрос" />
+        <VoiceInput active={active} disabled={busy} onDraft={(spoken) => {
+          setInput((value) => [value.trimEnd(), spoken].filter(Boolean).join(' '));
+          inputRef.current?.focus();
+        }} />
         <button className="send-btn" disabled={!input.trim() || busy} onClick={() => send()} aria-label="Отправить">
           <IconSend />
         </button>
       </div>
 
+      {historyOpen && (
+        <ChatHistoryPanel chats={visibleChats} currentId={chatId} busy={busy} onClose={closeHistory}
+          onNew={() => openChat(null)} onSelect={openChat} onRename={renameChat} onDelete={deleteChat}
+          onOperator={() => { closeHistory(); setQuestionContext(''); send('Соедините с оператором', undefined, ''); }} />
+      )}
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
         onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Если вы оплатили на странице оплаты, баланс уже обновился.' }); onProfileChanged?.(); }} />}
       {sheet && <ServiceSheet button={sheet} onDone={onServiceDone} onClose={() => setSheet(null)} />}

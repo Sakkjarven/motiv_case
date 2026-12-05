@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { login } from '../stand';
 import { TEST_USERS, TEST_PASSWORD, fmtPhone } from '../testUsers';
+import { chatPreview } from '../chatPreview';
 
 // Вход тестового абонента. В настоящем приложении токен приходит в WebView (?token=…).
 export default function LoginScreen({ onLogin }) {
@@ -14,8 +15,8 @@ export default function LoginScreen({ onLogin }) {
     setBusy(true);
     setError('');
     try {
-      await login(msisdn, password);
-      onLogin();
+      if (!chatPreview) await login(msisdn, password);
+      onLogin(msisdn);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -46,7 +47,7 @@ export default function LoginScreen({ onLogin }) {
         {error && <div className="form-err">{error}</div>}
         <button className="btn-fill btn-block" disabled={busy}>{busy ? 'Входим…' : 'Войти'}</button>
       </form>
-      <div className="version">Тестовый стенд. Все данные вымышленные.</div>
+      <div className="version">{chatPreview ? 'Предпросмотр · тестовые данные' : 'Тестовый стенд. Все данные вымышленные.'}</div>
     </div>
   );
 }
