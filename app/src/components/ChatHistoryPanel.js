@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import useDialogFocus from '../useDialogFocus';
 
 export default function ChatHistoryPanel({
   chats, currentId, busy, loading, error,
@@ -10,6 +11,7 @@ export default function ChatHistoryPanel({
   const closeRef = useRef(null);
   const closeTimer = useRef(null);
   const [closing, setClosing] = useState(false);
+  const panelRef = useDialogFocus(onClose);
   useEffect(() => { closeRef.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => () => clearTimeout(closeTimer.current), []);
   const close = () => {
@@ -27,7 +29,8 @@ export default function ChatHistoryPanel({
       if (event.key === 'Escape') close();
     }}>
       <button className="chat-history-shade" type="button" aria-label="Закрыть историю" onClick={close} tabIndex={-1} />
-      <aside className="chat-history" aria-labelledby="history-title">
+      <aside className="chat-history" id="history-panel" role="dialog" aria-modal="true"
+        aria-labelledby="history-title" ref={panelRef} tabIndex={-1}>
         <div className="chat-history-header">
           <h2 id="history-title">История чатов</h2>
           <button ref={closeRef} type="button" className="chat-icon-btn" onClick={close}

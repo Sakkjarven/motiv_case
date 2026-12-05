@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
 import {
-  handoff, safeChatUrl, listConversations, createConversation, getConversation,
+  handoff, safeChatUrl, paymentUrl, listConversations, createConversation, getConversation,
   renameConversation, deleteConversation, getProfile,
 } from '../stand';
 import { IconBack, IconSend } from '../icons';
@@ -18,6 +18,9 @@ import { chatPreview } from '../chatPreview';
 import {
   chatSections, questionCommands, questionMenus, questionPrompts, greeting as GREETING,
 } from '../chatMenu';
+import {
+  parseSavedAnswer, stripCardRows, stripCardSentences, knownButtons, hasSecret,
+} from '../chatText';
 
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
@@ -42,97 +45,6 @@ function renderInline(text, keyBase, allowLinks) {
   return nodes;
 }
 const formatText = (t, allowLinks) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i, allowLinks)}</p>);
-
-const CARD_LINE = /^([^:\n]{1,80}):\s*(.+)$/;
-
-// Сервер сохраняет ответ как текст: объяснение и строки карточки через пустую строку.
-// Возвращаем карточку в структурированном виде, чтобы история выглядела как в чате.
-function parseSavedAnswer(content) {
-  const blocks = String(content || '').split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
-  const texts = [];
-  let card = null;
-  for (const block of blocks) {
-    const lines = block.split('\n').map((line) => line.trim()).filter(Boolean);
-    if (lines.length >= 2 && !CARD_LINE.test(lines[0])) {
-      const rows = [];
-      for (const line of lines.slice(1)) {
-        const match = line.match(CARD_LINE);
-        if (!match) { rows.length = 0; break; }
-        rows.push({ label: match[1].trim(), value: match[2].trim() });
-      }
-      if (rows.length) {
-        card = card ? { title: card.title, rows: [...card.rows, ...rows] } : { title: lines[0], rows };
-        continue;
-      }
-    }
-    texts.push(block);
-  }
-  return { text: dedupeWithCard(texts.join('\n\n'), card), card };
-}
-
-// Убираем из текста строки, которые уже показаны в карточке.
-function stripCardRows(text, rows) {
-  if (!text || !rows?.length) return text;
-  const keys = new Set(rows.map((row) => `${row.label}\u0000${String(row.value).replace(/[.\s]+$/, '')}`));
-  const kept = [];
-  for (const line of String(text).split('\n')) {
-    const match = line.trim().match(CARD_LINE);
-    if (match && keys.has(`${match[1].trim()}\u0000${match[2].trim().replace(/[.\s]+$/, '')}`)) continue;
-    kept.push(line);
-  }
-  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function dedupeWithCard(text, card) {
-  if (!text || !card?.rows?.length) return text;
-  return stripCardSentences(stripCardRows(text, card.rows), card.rows);
-}
-
-// Убираем из объяснения предложения, которые дословно повторяют значения карточки.
-const FACT_LABELS = /^(?:стоимость|цена|условия|баланс|остаток|абонплата|период|статус|дата)/i;
-function stripCardSentences(text, rows) {
-  if (!text || !rows?.length) return text;
-  const normalize = (value) => String(value).replace(/\u00a0/g, ' ').replace(/[.\s]+$/, '').toLocaleLowerCase('ru');
-  const pairs = rows.map((row) => ({ label: normalize(row.label), value: normalize(row.value) }))
-    .filter((row) => row.label || row.value);
-  if (!pairs.length) return text;
-  const sentences = String(text).match(/[^.!?]+[.!?]*/g) || [text];
-  const kept = sentences.filter((sentence) => {
-    const match = sentence.trim().match(CARD_LINE);
-    if (!match) return true;
-    const label = normalize(match[1]);
-    const value = normalize(match[2]);
-    if (pairs.some((row) => row.label && row.label === label)) return false;
-    return !(FACT_LABELS.test(label) && pairs.some(
-      (row) => row.value && (value === row.value || value.startsWith(row.value + ' ')),
-    ));
-  });
-  return kept.join('').replace(/\.\.(?!\.)/g, '.').trim();
-}
-
-function knownButtons(value) {
-  return (Array.isArray(value) ? value : []).filter((button) => {
-    if (!button || typeof button.label !== 'string' || !button.label.trim()) return false;
-    switch (button.kind) {
-      case 'reply': return button.text === undefined || typeof button.text === 'string';
-      case 'link': return Boolean(safeChatUrl(button.url));
-      case 'service': return Number.isSafeInteger(button.service_id)
-        && ['activate', 'deactivate', 'auto'].includes(button.action);
-      case 'topup': return button.amount == null || (Number.isFinite(button.amount) && button.amount >= 1);
-      case 'handoff': return typeof button.summary === 'string';
-      case 'handoffConfirm': return true;
-      case 'handoffDecline': return true;
-      case 'retry': return typeof button.text === 'string' && button.text.trim().length > 0;
-      default: return false;
-    }
-  });
-}
-
-function hasSecret(text) {
-  return /^\d{6}$/.test(text)
-    || /(?:код(?:\s+(?:из\s+sms|подтверждения))?|\botp\b|\bsms\b)\s*[:=]?\s*\d{6}\b/iu.test(text)
-    || /\bbearer\s+\S+|[?&#](?:access_|refresh_)?token=|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(text);
-}
 
 function listEntry(chat) {
   const date = new Date(chat.updated_at);
@@ -171,6 +83,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const chatBody = useRef(null);
+  const stickToBottom = useRef(true);
   const historyOpenRef = useRef(historyOpen);
   historyOpenRef.current = historyOpen;
   const chatIdRef = useRef(chatId);
@@ -179,9 +92,21 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   useEffect(() => {
     const body = chatBody.current;
     if (!active || historyOpenRef.current || !body) return;
+    // Не прокручиваем пустой новый чат: приветствие должно открываться сверху.
+    if (!messages.length && progress === null) return;
+    const last = messages[messages.length - 1];
+    // Если пользователь сам прокрутил вверх, не выдёргиваем его к ответу.
+    if (!stickToBottom.current && last?.role !== 'user') return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     body.scrollTo({ top: body.scrollHeight, behavior: reduced ? 'auto' : 'smooth' });
+    stickToBottom.current = true;
   }, [messages, progress, active]);
+
+  const onChatScroll = () => {
+    const body = chatBody.current;
+    if (!body) return;
+    stickToBottom.current = body.scrollHeight - body.scrollTop - body.clientHeight < 140;
+  };
 
   const push = useCallback((m) => {
     const id = nid();
@@ -245,22 +170,43 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   }, [onSessionExpired, push]);
 
   const recoverInterrupted = useCallback(async (turn) => {
+    if (chatPreview) return;
+    const sameChat = () => !turn.conversationId || chatIdRef.current === turn.conversationId;
     const markInterrupted = () => {
+      if (!sameChat()) return;
       if (turn.lastResultId) patch(turn.lastResultId, (m) => ({ ...m, interrupted: true }));
       push({ role: 'assistant', error: true,
         text: 'Ответ прервался до подтверждения сохранения.',
         buttons: [{ kind: 'retry', label: 'Повторить', text: turn.userText }] });
     };
-    if (!turn.conversationId || !turn.lastResultId) { markInterrupted(); return; }
+    if (!turn.conversationId) { markInterrupted(); return; }
     try {
       const detail = await getConversation(turn.conversationId);
+      if (!sameChat()) return;
       const list = Array.isArray(detail?.messages) ? detail.messages : [];
-      const last = list[list.length - 1];
+      const lastUserIndex = list.map((item) => item.role).lastIndexOf('user');
+      const savedUser = lastUserIndex >= 0 ? String(list[lastUserIndex].content || '') : '';
+      const savedAnswer = lastUserIndex >= 0 ? list[lastUserIndex + 1] : list[list.length - 1];
       const marker = (turn.answerStart || '').slice(0, 30);
-      if (last?.role === 'assistant' && marker && String(last.content || '').includes(marker)) {
-        patch(turn.lastResultId, (m) => ({ ...m, responseId: last.response_id,
-          conversationId: turn.conversationId, feedbackEligible: last.feedback_eligible === true,
-          feedback: last.feedback }));
+      // Сверяем именно текущий ход: сохранённую реплику пользователя и ответ после неё.
+      const sameReply = savedUser.length > 0 && (
+        savedUser.startsWith(turn.userText.slice(0, 80))
+        || turn.userText.startsWith(savedUser.slice(0, 80))
+      );
+      const matches = savedAnswer?.role === 'assistant'
+        && (sameReply || (marker && String(savedAnswer.content || '').includes(marker)));
+      if (matches) {
+        const parsed = parseSavedAnswer(savedAnswer.content);
+        const saved = {
+          text: parsed.text,
+          card: parsed.card,
+          responseId: savedAnswer.response_id,
+          conversationId: turn.conversationId,
+          feedbackEligible: savedAnswer.feedback_eligible === true,
+          feedback: savedAnswer.feedback,
+        };
+        if (turn.lastResultId) patch(turn.lastResultId, (m) => ({ ...m, ...saved }));
+        else push({ role: 'assistant', ...saved });
         return;
       }
       markInterrupted();
@@ -283,6 +229,13 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       push({ role: 'assistant', system: true, text: 'Не отправляйте коды и токены в чат. Код из SMS вводится в окне подтверждения услуги.' });
       return;
     }
+    // Новый ход отменяет старое предложение оператора: тема могла измениться.
+    setMessages((prev) => prev.map((m) => (m.proposal && !m.resolved
+      ? { ...m, resolved: true, buttons: [], resolution: 'Предложение устарело: задан новый вопрос.' }
+      : m)));
+    // Диалог мог быть создан заранее кнопкой «Новый чат», поэтому первый
+    // пользовательский ход определяем до добавления текущей реплики.
+    const firstTurn = !messagesRef.current.some((m) => m.role === 'user' && !m.navigation);
     push({ role: 'user', text });
 
     if (persona === 'operator') {
@@ -295,7 +248,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     setBusy(true);
     setProgress('');
     const turn = { userText: message, conversationId: chatId, request, completed: false,
-      hasResult: false, answerStart: '', lastResultId: null };
+      hasResult: false, failed: false, answerStart: '', lastResultId: null, messageIds: [] };
     let handedOff = false;
     try {
       if (!chatPreview && !turn.conversationId) {
@@ -307,9 +260,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         setGreetingText(detail.messages?.[0]?.content || GREETING.text);
       }
       // Различимые названия в истории: первый вопрос становится темой диалога.
-      // Диалог мог быть создан заранее кнопкой «Новый чат», поэтому проверяем
-      // отсутствие пользовательских реплик, а не факт создания.
-      if (turn.conversationId && !messagesRef.current.some((m) => m.role === 'user' && !m.navigation)) {
+      if (!chatPreview && turn.conversationId && firstTurn) {
         renameConversation(turn.conversationId, text.slice(0, 60)).catch(() => {});
       }
       for await (const ev of runAgent({ message, topic, conversationId: turn.conversationId, signal: request.signal })) {
@@ -323,15 +274,16 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
           turn.hasResult = true;
           if (!turn.answerStart) turn.answerStart = ev.text;
           turn.lastResultId = push({ role: 'assistant', text: ev.text, buttons: knownButtons(ev.buttons) });
+          turn.messageIds.push(turn.lastResultId);
         } else if (ev.type === 'card' && typeof ev.title === 'string' && Array.isArray(ev.rows)) {
           setProgress(null);
           turn.hasResult = true;
           const rows = ev.rows.filter((row) => row && typeof row.label === 'string'
             && (typeof row.value === 'string' || typeof row.value === 'number'));
           if (!turn.answerStart) turn.answerStart = ev.title;
-          if (turn.lastResultId) {
-            // Цены, даты и условия показываем один раз — в карточке.
-            patch(turn.lastResultId, (m) => {
+          // Цены, даты и условия показываем один раз — в карточке.
+          for (const id of turn.messageIds) {
+            patch(id, (m) => {
               if (m.card || typeof m.text !== 'string') return m;
               const text = stripCardSentences(stripCardRows(m.text, rows), rows);
               return { ...m, text, hidden: !text && !(m.buttons || []).length };
@@ -339,7 +291,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
           }
           turn.lastResultId = push({ role: 'assistant', card: { title: ev.title, rows }, buttons: knownButtons(ev.buttons) });
         } else if (ev.type === 'completion' && ev.conversation_id === turn.conversationId
-          && typeof ev.response_id === 'string' && /^[a-f0-9]{32}$/.test(ev.response_id)) {
+          && typeof ev.response_id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(ev.response_id)) {
           turn.completed = true;
           if (turn.lastResultId && !handedOff && ev.feedback_eligible === true && ev.outcome === 'answered') {
             patch(turn.lastResultId, (m) => ({ ...m, responseId: ev.response_id, conversationId: turn.conversationId, feedbackEligible: true }));
@@ -361,20 +313,18 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         } else if (ev.type === 'error' && typeof ev.text === 'string') {
           setProgress(null);
           turn.hasResult = true;
+          turn.failed = true;
           push({ role: 'assistant', error: true, text: ev.text });
         }
       }
-      if (!turn.completed && !request.signal.aborted) {
-        if (turn.conversationId) {
-          if (turn.hasResult) await recoverInterrupted(turn);
-          else push({ role: 'assistant', error: true, text: 'Ответ прервался. Отправьте вопрос ещё раз.' });
-        } else if (!turn.hasResult) {
-          push({ role: 'assistant', error: true, text: 'Ответ прервался. Отправьте вопрос ещё раз.' });
-        }
+      if (!turn.completed && !turn.failed && !request.signal.aborted) {
+        if (turn.conversationId) await recoverInterrupted(turn);
+        else if (!turn.hasResult) push({ role: 'assistant', error: true, text: 'Ответ прервался. Отправьте вопрос ещё раз.' });
       }
     } catch (e) {
       if (!request.signal.aborted && e.name !== 'AbortError') {
         if (e.status === 401) onSessionExpired?.();
+        else if (turn.conversationId && !turn.failed) await recoverInterrupted(turn);
         else push({ role: 'assistant', error: true, text: 'Не удалось получить ответ. Отправьте вопрос ещё раз.' });
       }
     } finally {
@@ -382,6 +332,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         turnRequest.current = null;
         setProgress(null);
         setBusy(false);
+        requestAnimationFrame(() => inputRef.current?.focus());
       }
     }
   }, [active, chatId, input, onSessionExpired, patch, persona, push, questionContext, recoverInterrupted]);
@@ -419,14 +370,18 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   const onServiceDone = (r) => {
     const sourceId = sheet?.sourceId;
     const serviceId = r?.service?.id ?? sheet?.service_id;
+    const originChat = chatIdRef.current;
     setSheet(null);
     if (sourceId) {
-      patch(sourceId, (m) => ({ ...m, resolved: true,
-        buttons: (m.buttons || []).filter((b) => !(b.kind === 'service' && b.service_id === serviceId)) }));
+      patch(sourceId, (m) => {
+        const buttons = (m.buttons || []).filter((b) => !(b.kind === 'service' && b.service_id === serviceId));
+        return { ...m, buttons, resolved: buttons.length === 0 };
+      });
     }
     push({ role: 'assistant', system: true, text: `✅ ${r.message}` });
     onProfileChanged?.();
     getProfile().then((p) => {
+      if (chatIdRef.current !== originChat) return;
       const item = (p.available_services || []).find((s) => Number(s.id) === Number(serviceId));
       if (!item) return;
       const activeNow = item.is_active === true;
@@ -434,9 +389,37 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       const action = activeNow ? 'deactivate' : 'activate';
       push({ role: 'assistant', system: true, resolvedNote: true,
         text: `Фактический статус: «${item.name}» ${activeNow ? 'подключена' : 'отключена'}.`,
-        buttons: canSwitch ? [{ kind: 'service', label: activeNow ? 'Проверить отключение' : 'Проверить подключение',
+        buttons: canSwitch ? [{ kind: 'service', label: activeNow ? 'Отключить снова' : 'Подключить снова',
           service_id: item.id, action }] : undefined });
-    }).catch(() => {});
+    }).catch((e) => { if (e.status === 401) onSessionExpired?.(); });
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const showConnectedServices = async () => {
+    if (chatPreview) {
+      push({ role: 'assistant', system: true, text: 'В предпросмотре список услуг недоступен.' });
+      return;
+    }
+    push({ role: 'user', text: 'Мои подключённые услуги' });
+    try {
+      const p = await getProfile();
+      const active = (p.available_services || []).filter((s) => s.is_active === true);
+      if (!active.length) {
+        push({ role: 'assistant', text: 'Управляемых подключённых услуг нет.' });
+        return;
+      }
+      push({ role: 'assistant',
+        card: { title: 'Подключённые услуги', rows: active.map((s) => ({
+          label: s.name,
+          value: s.price_rub ? `${Number(s.price_rub).toLocaleString('ru-RU')} ₽, ${s.period || ''}`.trim() : 'бесплатно',
+        })) },
+        buttons: active.filter((s) => s.can_deactivate).slice(0, 6).map((s) => ({
+          kind: 'reply', label: `Отключить «${s.name}»`, text: `Отключить услугу «${s.name}»`,
+        })) });
+    } catch (e) {
+      if (e.status === 401) onSessionExpired?.();
+      else push({ role: 'assistant', error: true, text: 'Не удалось получить список услуг.' });
+    }
   };
 
   const onButton = (b, m) => {
@@ -476,13 +459,19 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       // Одноразовые ответы (шаг диагностики, согласие) не должны срабатывать
       // повторно со старой карточки.
       if (m?.id) patch(m.id, (item) => ({ ...item, resolved: true, buttons: [] }));
-      send(questionCommands[b.text || b.label] || b.text || b.label, undefined, '');
+      const command = questionCommands[b.text || b.label] || b.text || b.label;
+      if (command === 'Мои подключённые услуги') showConnectedServices();
+      else if (command === 'Пополнить баланс') {
+        push({ role: 'user', text: 'Пополнить баланс' });
+        setTopUp({ amount: null });
+      } else send(command, undefined, '');
     } else if (b.kind === 'retry') {
       setQuestionContext('');
+      if (m?.id) patch(m.id, (item) => ({ ...item, resolved: true, buttons: [] }));
       send(b.text || lastUserText());
     } else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции недоступны.' });
     else if (b.kind === 'link') {
-      const url = safeChatUrl(b.url);
+      const url = paymentUrl(b.url) || safeChatUrl(b.url);
       if (url) window.open(url, '_blank', 'noopener,noreferrer');
     } else if (b.kind === 'topup') setTopUp({ ...b, sourceId: m?.id });
     else if (b.kind === 'service') setSheet({ ...b, sourceId: m?.id });
@@ -542,6 +531,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     setInput('');
     setProgress(null);
     setBusy(false);
+    stickToBottom.current = true;
     setTopUp(null);
     setSheet(null);
   };
@@ -645,13 +635,14 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         </div>
         <button ref={historyButton} type="button" className="chat-icon-btn chat-history-toggle"
           onClick={() => { setHistoryError(''); setHistoryLoading(!chatPreview); setHistoryOpen(true); }} aria-label="История чатов"
-          aria-expanded={historyOpen}>
+          aria-expanded={historyOpen} aria-controls="history-panel">
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         </button>
       </div>
 
-      <div ref={chatBody} className="screen-body chat-body" role="log" aria-label="Переписка">
+      <div ref={chatBody} className="screen-body chat-body" role="log" aria-label="Переписка"
+        aria-live="polite" aria-relevant="additions text" tabIndex={0} onScroll={onChatScroll}>
         {[{ ...GREETING, text: greetingText }, ...messages].map((m) => {
           if (m.hidden) return null;
           const isUser = m.role === 'user';
@@ -731,9 +722,16 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
           onRetry={() => { setHistoryError(''); setHistoryRetry((value) => value + 1); }} onClose={closeHistory}
           onNew={() => openChat(null)} onSelect={openChat} onRename={renameChat} onDelete={deleteChat} />
       )}
-      {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
+      {topUp && <TopUpSheet amount={topUp.amount} onClose={() => { setTopUp(null); requestAnimationFrame(() => inputRef.current?.focus()); }}
+        onSessionExpired={onSessionExpired}
         onDone={(payment) => {
+          const sourceId = topUp?.sourceId;
+          const originChat = chatIdRef.current;
           setTopUp(null);
+          if (sourceId) patch(sourceId, (m) => {
+            const buttons = (m.buttons || []).filter((b) => b.kind !== 'topup');
+            return { ...m, buttons, resolved: buttons.length === 0 };
+          });
           const value = Number(payment?.amount_rub);
           const amount = Number.isFinite(value) && value >= 1
             ? new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' }).format(value) : '';
@@ -741,21 +739,26 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
             text: amount ? `Пополнение баланса на ${amount} подтверждено.` : 'Пополнение баланса подтверждено.' });
           onProfileChanged?.();
           getProfile().then((p) => {
+            if (chatIdRef.current !== originChat) return;
             const balances = (p.billing?.balance || []).map((entry) => Number(entry.sum)).filter(Number.isFinite);
             if (!balances.length) return;
-            const total = balances.reduce((sum, item) => sum + item, 0) / 100;
+            const total = balances.reduce((sum, item) => sum + item, 0);
             push({ role: 'assistant', system: true, resolvedNote: true,
               text: `Баланс по данным стенда: ${total.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽.` });
-          }).catch(() => {});
+          }).catch((e) => { if (e.status === 401) onSessionExpired?.(); });
+          requestAnimationFrame(() => inputRef.current?.focus());
         }} />}
       {sheet && <ServiceSheet button={sheet} onDone={onServiceDone}
         onClose={() => {
           const sourceId = sheet?.sourceId;
           const serviceId = sheet?.service_id;
           setSheet(null);
-          // Отмена до подтверждения отзывает доступные кнопки этого действия.
-          if (sourceId) patch(sourceId, (m) => ({ ...m, resolved: true,
-            buttons: (m.buttons || []).filter((b) => !(b.kind === 'service' && b.service_id === serviceId)) }));
+          // Отмена до подтверждения отзывает кнопки этого действия.
+          if (sourceId) patch(sourceId, (m) => {
+            const buttons = (m.buttons || []).filter((b) => !(b.kind === 'service' && b.service_id === serviceId));
+            return { ...m, buttons, resolved: buttons.length === 0 };
+          });
+          requestAnimationFrame(() => inputRef.current?.focus());
         }}
         onSessionExpired={onSessionExpired} />}
     </>
