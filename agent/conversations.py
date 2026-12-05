@@ -11,7 +11,6 @@
 """
 from __future__ import annotations
 
-import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -22,10 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field
 if __package__:
     from .contracts import ConversationDetail, ConversationMessage, ConversationSummary
     from .db import Database
+    from .redaction import sanitize_replika
     from .session_routes import check_csrf, require_session
 else:
     from contracts import ConversationDetail, ConversationMessage, ConversationSummary
     from db import Database
+    from redaction import sanitize_replika
     from session_routes import check_csrf, require_session
 
 GREETING = "Здравствуйте! Что случилось?"
@@ -37,27 +38,6 @@ TOPIC_TITLES = {
     "other": "Другое",
 }
 ALLOWED_ROLES = {"user", "assistant"}
-
-_AUTH_RE = re.compile(r"(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+")
-_CREDENTIAL_RE = re.compile(
-    r"(?i)\b((?:access_token|refresh_token|client_secret|llm_api_key|password|token|пароль)\s*[:=]\s*)[^&#\s]+"
-)
-_BARE_SECRET_RE = re.compile(r"\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]+|sk-[\w-]{12,})\b")
-_PHONE_RE = re.compile(r"(?<!\d)(?:(?:\+?7|8)[ ()-]*(?:\d[ ()-]*){10}|\d{10,})(?!\d)")
-_CODE_CONTEXT_RE = re.compile(r"(?i)\b(?:код|sms|смс|otp)\b")
-_SHORT_NUMBER_RE = re.compile(r"(?<!\d)(?<!\d[ -])(?:\d[ -]?){3,7}\d(?![ -]?\d)")
-
-
-def sanitize_replika(content: str) -> str:
-    """Маскирует секреты, коды и номера перед сохранением реплики."""
-    text = _AUTH_RE.sub(r"\1[скрыто]", content)
-    text = _CREDENTIAL_RE.sub(r"\1[скрыто]", text)
-    text = _BARE_SECRET_RE.sub("[скрыто]", text)
-    text = _PHONE_RE.sub("[скрыто]", text)
-    if _CODE_CONTEXT_RE.search(text) or _SHORT_NUMBER_RE.fullmatch(text.strip()):
-        text = _SHORT_NUMBER_RE.sub("[скрыто]", text)
-    return text.strip()
-
 
 def _isoformat(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds")
@@ -115,14 +95,22 @@ class SqliteConversationRepository:
         if row is None:
             return None
         msgs = await self.db.query(
-            "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY seq",
+            "SELECT m.role, m.content, t.id AS response_id, t.outcome, f.rating, f.reason, f.comment"
+            " FROM messages m LEFT JOIN response_turns t ON t.conversation_id = m.conversation_id"
+            " AND t.message_seq = m.seq LEFT JOIN response_feedback f ON f.response_id = t.id"
+            " WHERE m.conversation_id = ? ORDER BY m.seq",
             (conversation_id,),
         )
         return ConversationDetail(
             id=row["id"],
             title=row["title"],
             updated_at=_isoformat(row["updated_at"]),
-            messages=[ConversationMessage(role=m["role"], content=m["content"]) for m in msgs],
+            messages=[ConversationMessage(
+                role=m["role"], content=m["content"], response_id=m["response_id"],
+                feedback_eligible=m["outcome"] == "answered",
+                feedback={"rating": m["rating"], "reason": m["reason"], "comment": m["comment"]}
+                if m["rating"] else None,
+            ) for m in msgs],
         )
 
     async def append(
@@ -133,13 +121,16 @@ class SqliteConversationRepository:
             return False
         return await self._append_messages(owner_id, conversation_id, ((role, content),))
 
-    async def append_turn(self, owner_id: str, conversation_id: str, user_text: str, assistant_text: str) -> bool:
+    async def append_turn(self, owner_id: str, conversation_id: str, user_text: str, assistant_text: str,
+                          *, response_id: str | None = None, outcome: str = "answered") -> bool:
         """Сохраняет обе реплики хода в одном порядке или не сохраняет ни одной."""
         return await self._append_messages(
             owner_id, conversation_id, (("user", user_text), ("assistant", assistant_text)),
+            response_id=response_id, outcome=outcome,
         )
 
-    async def _append_messages(self, owner_id: str, conversation_id: str, messages: tuple[tuple[str, str], ...]) -> bool:
+    async def _append_messages(self, owner_id: str, conversation_id: str, messages: tuple[tuple[str, str], ...],
+                               *, response_id: str | None = None, outcome: str = "answered") -> bool:
         clean = [(role, sanitize_replika(content or "")) for role, content in messages]
         if any(not content for _, content in clean):
             return False
@@ -160,6 +151,12 @@ class SqliteConversationRepository:
                 "INSERT INTO messages (conversation_id, seq, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
                 [(conversation_id, next_seq + offset, role, content, now) for offset, (role, content) in enumerate(clean)],
             )
+            if response_id is not None:
+                conn.execute(
+                    "INSERT INTO response_turns (id, conversation_id, message_seq, outcome, created_at)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (response_id, conversation_id, next_seq + len(clean) - 1, outcome, now),
+                )
             return True
 
         return await self.db.transaction(write)

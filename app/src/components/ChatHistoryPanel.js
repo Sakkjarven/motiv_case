@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 export default function ChatHistoryPanel({
-  chats, currentId, busy, loading, error, operatorDisabled,
-  onClose, onNew, onSelect, onRename, onDelete, onOperator, onRetry,
+  chats, currentId, busy, loading, error,
+  onClose, onNew, onSelect, onRename, onDelete, onRetry,
 }) {
   const [menu, setMenu] = useState(null);
   const [rename, setRename] = useState(null);
@@ -83,8 +83,6 @@ export default function ChatHistoryPanel({
           ))}
         </ul>
         <button type="button" className="msg-action-btn chat-history-new" disabled={busy} onClick={onNew}>Новый чат</button>
-        <button type="button" className="sheet-row chat-history-operator" disabled={busy || operatorDisabled}
-          onClick={onOperator}>Позвать оператора</button>
       </aside>
     </div>
   );

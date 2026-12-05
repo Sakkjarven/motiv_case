@@ -8,6 +8,7 @@ import SupportScreen from './screens/SupportScreen';
 import ChatScreen from './screens/ChatScreen';
 import LoginScreen from './screens/LoginScreen';
 import ProfileDetailsScreen from './screens/ProfileDetailsScreen';
+import MotivCompanion from './components/MotivCompanion';
 import { getProfile, restoreSession } from './stand';
 import { proactiveHint } from './agent';
 import { chatPreview, previewProfile } from './chatPreview';
@@ -27,6 +28,8 @@ export default function App() {
   const [menu, setMenu] = useState(false);
   const [topUp, setTopUp] = useState(false);
   const [chatStarted, setChatStarted] = useState(false);
+  const [assistantBusy, setAssistantBusy] = useState(false);
+  const [companionHidden, setCompanionHidden] = useState(false);
   const profileRequest = useRef(null);
 
   const clearAccount = useCallback(() => {
@@ -138,7 +141,8 @@ export default function App() {
             <>
               <HomeScreen profile={profile} error={profileError} hint={hint}
                 onHint={(h) => goChat(h.message || null, 'home')} onOpenMenu={() => setMenu(true)}
-                onTopUp={() => setTopUp(true)} onOpenTariff={() => setScreen('tariff')} />
+                onTopUp={() => setTopUp(true)} onOpenTariff={() => setScreen('tariff')}
+                companionHidden={companionHidden} onShowCompanion={() => setCompanionHidden(false)} />
             </>
           )}
           {authed && screen === 'support' && (
@@ -154,10 +158,15 @@ export default function App() {
             <div className="chat-page" hidden={screen !== 'chat'}>
               <ChatScreen active={screen === 'chat'} seed={seed}
                 onConsumeSeed={consumeSeed} onBack={() => window.history.back()} onProfileChanged={loadProfile}
-                onSessionExpired={clearAccount} />
+                onSessionExpired={clearAccount} onBusyChange={setAssistantBusy} />
             </div>
           )}
           {authed && screen !== 'chat' && <TabBar active={screen} onNavigate={setScreen} />}
+          {authed && !menu && !topUp && (
+            <MotivCompanion inChat={screen === 'chat'} busy={assistantBusy && screen === 'chat'}
+              hidden={companionHidden} onHide={() => setCompanionHidden(true)}
+              onOpenChat={() => goChat(null, screen)} />
+          )}
           {topUp && (chatPreview ? (
             <div className="sheet-backdrop" onClick={() => setTopUp(false)}>
               <div className="sheet" onClick={(event) => event.stopPropagation()}>

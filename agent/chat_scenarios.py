@@ -10,8 +10,9 @@ else:
     from domain.internet import InternetCause as C, diagnose_internet
 
 
-def message(text, buttons=None):
-    return {"type": "message", "text": text, **({"buttons": buttons} if buttons else {})}
+def message(text, buttons=None, *, outcome=None):
+    return {"type": "message", "text": text, **({"buttons": buttons} if buttons else {}),
+            **({"outcome": outcome} if outcome else {})}
 
 
 def card(title, rows, buttons=None):
@@ -37,11 +38,12 @@ def internet_events(profile, *, slow=False):
     diagnosis = diagnose_internet(facts)
     if diagnosis.missing:
         return [message("В данных стенда не хватает сведений для завершения проверки. "
-                        "Не буду рассчитывать сумму без подтверждённых данных.", [operator_button()])], diagnosis
+                        "Не буду рассчитывать сумму без подтверждённых данных.", [operator_button()], outcome="needs_input")], diagnosis
     if diagnosis.cause == C.REGIONAL_RESTRICTION:
         return [message("В регионе ограничен доступ к части сайтов. Срок снятия ограничения неизвестен."
                         if not slow else "Действует региональное ограничение доступа к сайтам. "
-                        "Скорость соединения стенд не измеряет. Какие сайты открываются медленно?")], diagnosis
+                        "Скорость соединения стенд не измеряет. Какие сайты открываются медленно?",
+                        outcome="needs_input" if slow else None)], diagnosis
     if diagnosis.cause == C.SIM_COOLDOWN:
         return [message("На SIM действует период охлаждения. Пройдите проверку по ссылке из SMS от МОТИВ.")], diagnosis
     rows = []
@@ -63,7 +65,7 @@ def internet_events(profile, *, slow=False):
     }
     if slow and diagnosis.cause == C.CHECK_APN:
         texts[C.CHECK_APN] = "Биллинг не показывает причины замедления. Уточните место и время, а также медленно ли открываются все сайты."
-    events = [message(texts[diagnosis.cause])]
+    events = [message(texts[diagnosis.cause], outcome="needs_input" if slow and diagnosis.cause == C.CHECK_APN else None)]
     if diagnosis.cause == C.SUBSCRIPTION_UNPAID and facts.subscription_kopecks is not None:
         rows.append({"label": "Абонплата", "value": format_money(facts.subscription_kopecks)})
     if diagnosis.calculated_topup_kopecks is not None and diagnosis.calculated_topup_kopecks > 0:
@@ -102,7 +104,7 @@ def internet_events(profile, *, slow=False):
         events.append(message("Проверить результат настройки:", [
             reply("Помогло", "Спасибо, интернет заработал"),
             reply("Не помогло", "После проверки APN интернет не работает, нужен оператор"),
-        ]))
+        ], outcome="needs_input"))
     return events, diagnosis
 
 
@@ -119,7 +121,7 @@ def charge_events(profile, text=""):
     period = f" за {day:%d.%m.%Y}" if day else ""
     operations = details.get("operations")
     if not isinstance(operations, list):
-        return [message(f"Детализация недоступна. Проверить списания{period} не удалось.", [operator_button()])]
+        return [message(f"Детализация недоступна. Проверить списания{period} не удалось.", [operator_button()], outcome="needs_input")]
     valid = []
     for row in operations:
         if not isinstance(row, dict):

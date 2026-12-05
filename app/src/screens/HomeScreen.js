@@ -13,7 +13,7 @@ const AlertIcon = () => (
 const money = (x) => Number(x).toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
 // Главный экран: данные — из GET /profile стенда. hint — проактивная подсказка агента (бонус).
-export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, onTopUp, onOpenTariff }) {
+export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, onTopUp, onOpenTariff, companionHidden, onShowCompanion }) {
   if (error) return <div className="screen-body"><div className="card form-err">{error}</div></div>;
   if (!profile) return <div className="screen-body"><div className="typing" style={{ margin: 24 }}><span /><span /><span /></div></div>;
 
@@ -33,6 +33,8 @@ export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, o
           {fmtPhone(profile.owner?.msisdn)}
           <IconChevronDown className="chev" />
         </div>
+        {companionHidden && <button type="button" className="companion-header-restore"
+          onClick={onShowCompanion}>Позвать помощника</button>}
         <button className="acct-user" onClick={onOpenMenu} aria-label="Меню абонента"><IconUser /></button>
       </div>
 

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from decimal import Decimal
 from typing import Literal
 
@@ -14,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if __package__:
-    from . import conversations, session_routes
+    from . import conversations, session_routes, feedback
     from .db import Database
     from .sessions import SessionService, SessionStore
     from .stand_client import StandClient
@@ -27,6 +28,7 @@ if __package__:
 else:
     import conversations
     import session_routes
+    import feedback
     from db import Database
     from sessions import SessionService, SessionStore
     from stand_client import StandClient
@@ -174,7 +176,7 @@ def _input_text(msg: ChatIn) -> str:
 async def handle(msg: ChatIn, bearer: str):
     text = _input_text(msg)
     if asks_for_external_subscriber(text):
-        yield {"type": "message", "text": FOREIGN_REPLY}
+        yield {"type": "message", "text": FOREIGN_REPLY, "outcome": "boundary"}
         return
 
     yield {"type": "status", "label": "Разбираю запрос"}
@@ -196,17 +198,17 @@ async def handle(msg: ChatIn, bearer: str):
             {"kind": "reply", "label": "Проверить интернет", "text": "Не работает интернет"},
             {"kind": "reply", "label": "Проблема со связью", "text": "Нет сети"},
             {"kind": "reply", "label": "Разобрать списание", "text": "За что списали деньги"},
-        ])
+        ], outcome="needs_input")
         return
     last_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
     if CONNECTION_QUESTION in last_assistant and not re.search(
         r"тариф|баланс|списан|пополн|роуминг|гигабайт", text, re.I
     ):
         yield message("Спасибо, уточнение получил. По доступным данным не могу установить причину проблемы со связью. "
-                      "Передать обращение оператору?", [operator_button()])
+                      "Передать обращение оператору?", [operator_button()], outcome="needs_input")
         return
     if re.fullmatch(r"\s*(?:интернет|инет)\s*[?!.]*", text, re.I):
-        yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?")
+        yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?", outcome="needs_input")
         return
     price_followup = re.fullmatch(
         r"\s*(?:а\s+|и\s+)?(?:сколько\s+(?:(?:он|она|оно|это)\s+)?сто\w*|"
@@ -222,7 +224,7 @@ async def handle(msg: ChatIn, bearer: str):
             rows = _profile_rows(profile, (Intent.TARIFF_INFO,))
             yield {"type": "card", "title": "Стоимость тарифа", "rows": rows}
         else:
-            yield message("Уточните, стоимость чего вы хотите узнать: тарифа или услуги?")
+            yield message("Уточните, стоимость чего вы хотите узнать: тарифа или услуги?", outcome="needs_input")
         return
     classify_text = {"Мой тариф и условия": "Какой у меня тариф", "Тариф": "Какой у меня тариф",
                      "Настроить интернет / раздачу: Настроить мобильный интернет": "Настройки APN",
@@ -232,7 +234,7 @@ async def handle(msg: ChatIn, bearer: str):
                      "Управление роумингом": "Подключить услугу Роуминг"}.get(text, text)
     result = await classifier.classify(classify_text, [item.model_dump() for item in msg.history], msg.topic)
     if result.scope is Scope.OFF_TOPIC:
-        yield {"type": "message", "text": BOUNDARY_TEXT}
+        yield {"type": "message", "text": BOUNDARY_TEXT, "outcome": "off_topic"}
         return
 
     plan = plan_reads(result, text)
@@ -264,7 +266,7 @@ async def handle(msg: ChatIn, bearer: str):
         if len(exact) != 1:
             yield message("Выберите конкретную услугу. Цена и условия будут показаны перед подтверждением.", [
                 {"kind": "reply", "label": o.name, "text": ("Отключить" if deactivate else "Подключить") + " услугу «" + o.name + "»"}
-                for o in candidates[:8]])
+                for o in candidates[:8]], outcome="needs_input")
             return
         offer = exact[0]
         yield card(offer.name, [{"label": "Стоимость", "value": "Отключение бесплатно" if deactivate else format_money(offer.price_kopecks)},
@@ -273,7 +275,7 @@ async def handle(msg: ChatIn, bearer: str):
                      "service_id": offer.service_id, "action": "deactivate" if deactivate else "activate"}])
         return
     if not plan.profile and not plan.knowledge:
-        yield {"type": "message", "text": CLARIFY}
+        yield {"type": "message", "text": CLARIFY, "outcome": "needs_input"}
         return
 
     sent = False
@@ -297,7 +299,7 @@ async def handle(msg: ChatIn, bearer: str):
                 yield payment_event(profile)
                 sent = True
             if Intent.NO_CONNECTION in result.intents and not internet:
-                yield message(CONNECTION_QUESTION, [operator_button()])
+                yield message(CONNECTION_QUESTION, [operator_button()], outcome="needs_input")
                 sent = True
             rows = _profile_rows(profile, result.intents)
             if rows:
@@ -309,7 +311,7 @@ async def handle(msg: ChatIn, bearer: str):
             yield message(_kb_answer(articles, topic))
             sent = True
     if not sent:
-        yield message("Не удалось подтвердить ответ по доступным данным. Уточните вопрос.", [operator_button()])
+        yield message("Не удалось подтвердить ответ по доступным данным. Уточните вопрос.", [operator_button()], outcome="needs_input")
 
 
 
@@ -348,17 +350,29 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
 
     async def stream():
         answers = []
+        response_id = secrets.token_hex(16)
+        outcome = "answered"
         try:
             async for event in handle(body, authorization):
+                if event["type"] in {"handoff", "error"}:
+                    outcome = event["type"]
+                elif outcome == "answered" and event.get("outcome"):
+                    outcome = event["outcome"]
                 if conversation_id is not None:
                     text = _answer_text(event)
                     if text:
                         answers.append(text)
                 yield sse(event)
             if conversation_id is not None and answers:
-                await repo.append_turn(
+                saved = await repo.append_turn(
                     session.owner_id, conversation_id, _input_text(body), "\n\n".join(answers)[:4000],
+                    response_id=response_id, outcome=outcome,
                 )
+                if not saved:
+                    raise RuntimeError("Answer could not be persisted")
+                yield sse({"type": "completion", "response_id": response_id,
+                           "conversation_id": conversation_id, "outcome": outcome,
+                           "feedback_eligible": outcome == "answered"})
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
             text = "Войдите в приложение снова." if code in {401, 403} else "Стенд не подтвердил данные. Попробуйте позже."
@@ -394,7 +408,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware, allow_origins=ORIGINS, allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Session-Id"],
     )
     app.add_exception_handler(RequestValidationError, invalid_chat_input)
     db = db or Database(os.getenv("DATABASE_PATH", "agent.db"))
@@ -409,6 +423,7 @@ def create_app(
     app.state.stand = stand
     app.state.session_service = SessionService(SessionStore(db), stand)
     app.state.conversations = conversations.SqliteConversationRepository(db)
+    app.state.feedback = feedback.SqliteFeedbackRepository(db)
     app.state.allowed_origins = ORIGINS
     app.state.cookie_secure = (
         os.getenv("SESSION_COOKIE_SECURE", "").strip().lower() in {"1", "true", "yes", "on"}
@@ -418,6 +433,7 @@ def create_app(
         app.include_router(router, prefix=prefix)
         app.include_router(session_routes.router, prefix=prefix)
         app.include_router(conversations.router, prefix=prefix)
+        app.include_router(feedback.router, prefix=prefix)
     return app
 
 
