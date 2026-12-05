@@ -93,10 +93,11 @@ def diagnose_internet(facts: BillingFacts) -> Diagnosis:
         return Diagnosis(None, ("regional_restriction",))
     if facts.regional_restriction:
         return Diagnosis(C.REGIONAL_RESTRICTION)
+    observed = facts.active_service_ids if facts.active_service_ids is not None else facts.partial_active_service_ids
+    if observed & {2207, 2208}:
+        return Diagnosis(C.SIM_COOLDOWN)
     if facts.active_service_ids is None:
         return Diagnosis(None, ("active_service_ids",))
-    if facts.active_service_ids & {2207, 2208}:
-        return Diagnosis(C.SIM_COOLDOWN)
     if facts.internet_gb is None:
         return Diagnosis(None, ("internet_gb",))
     if facts.internet_gb == 0:

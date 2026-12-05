@@ -202,6 +202,9 @@ class ConversationSummary(BaseModel):
 class ConversationMessage(BaseModel):
     role: str  # 'user' | 'assistant' — роль назначает сервер
     content: str
+    response_id: str | None = None
+    feedback_eligible: bool = False
+    feedback: dict | None = None
 
 
 class ConversationDetail(ConversationSummary):

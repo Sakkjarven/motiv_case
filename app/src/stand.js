@@ -140,6 +140,11 @@ export const renameConversation = (id, title, signal) =>
   conversationRequest('/conversations/' + encodeURIComponent(id), { method: 'PATCH', body: { title }, signal });
 export const deleteConversation = (id, signal) =>
   conversationRequest('/conversations/' + encodeURIComponent(id), { method: 'DELETE', signal });
+export const rateResponse = (conversationId, responseId, feedback, signal) =>
+  conversationRequest('/conversations/' + encodeURIComponent(conversationId)
+    + '/responses/' + encodeURIComponent(responseId) + '/feedback', {
+    method: 'POST', body: feedback, signal,
+  });
 
 async function call(path, { method = 'GET', body, query, signal } = {}, retried = false) {
   const version = sessionVersion;

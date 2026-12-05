@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from decimal import Decimal
 from typing import Literal
 
@@ -14,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if __package__:
-    from . import conversations, session_routes
+    from . import conversations, session_routes, feedback
     from .db import Database
     from .sessions import SessionService, SessionStore
     from .stand_client import StandClient
@@ -22,11 +23,12 @@ if __package__:
     from .read_policy import asks_for_external_subscriber, plan_reads
     from .stand_reads import StandProtocolError, is_bearer, open_stand_reads
     from .stand_reads import KnowledgeTopic, _validate_base_url
-    from .chat_scenarios import internet_events, charge_events, message, card, operator_button
+    from .chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from .domain.billing import extract_billing, format_money
 else:
     import conversations
     import session_routes
+    import feedback
     from db import Database
     from sessions import SessionService, SessionStore
     from stand_client import StandClient
@@ -34,7 +36,7 @@ else:
     from read_policy import asks_for_external_subscriber, plan_reads
     from stand_reads import StandProtocolError, is_bearer, open_stand_reads
     from stand_reads import KnowledgeTopic, _validate_base_url
-    from chat_scenarios import internet_events, charge_events, message, card, operator_button
+    from chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from domain.billing import extract_billing, format_money
 
 
@@ -92,7 +94,25 @@ def _text(value: object, limit: int) -> str:
     cleaned = " ".join(without_links.translate(_MARKUP).split())
     if len(cleaned) <= limit:
         return cleaned
-    return cleaned[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    return ""
+
+
+def _kb_answer(articles, topic):
+    terms = {
+        KnowledgeTopic.APN: r"apn|точк\w* доступа",
+        KnowledgeTopic.TETHERING: r"модем|разда|точк\w* доступа",
+        KnowledgeTopic.ROAMING: r"роуминг",
+    }
+    for article in articles:
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(article.get("text") or "")):
+            if not re.search(terms[topic], sentence, re.I):
+                continue
+            if _DOC_URLS.search(sentence) or "…" in sentence or "..." in sentence:
+                continue
+            excerpt = _text(sentence, 200)
+            if excerpt and excerpt.endswith((".", "!", "?")):
+                return excerpt
+    return "В базе знаний нет короткой подтверждённой инструкции по этому вопросу."
 
 
 def _object(value: object) -> dict:
@@ -116,6 +136,8 @@ def _profile_rows(profile: dict, intents: tuple[Intent, ...]) -> list[dict]:
         name = _text(tariff.get("name") or tariff.get("fullName"), 100)
         if name:
             rows.append({"label": "Тариф", "value": name})
+        fee = extract_billing(profile).subscription_kopecks
+        rows.append({"label": "Абонплата", "value": format_money(fee) if fee is not None else "Нет данных"})
     if Intent.BALANCE in intents:
         entries = billing.get("balance")
         if isinstance(entries, list) and 0 < len(entries) <= 25:
@@ -152,29 +174,35 @@ def _input_text(msg: ChatIn) -> str:
 async def handle(msg: ChatIn, bearer: str):
     text = _input_text(msg)
     if asks_for_external_subscriber(text):
-        yield {"type": "message", "text": FOREIGN_REPLY}
+        yield {"type": "message", "text": FOREIGN_REPLY, "outcome": "boundary"}
         return
 
-    yield {"type": "status", "label": "Разбираю запрос…"}
+    yield {"type": "status", "label": "Разбираю запрос"}
     # Explicit UI continuations are server-owned, not instructions from an LLM.
     if re.search(r"спасибо.*(?:работает|заработал)|помогло", text, re.I) and not re.search(r"не\s+помогло", text, re.I):
         yield message("Рад, что удалось помочь. Если появится другой вопрос — напишите.")
         return
     handoff_requested = bool(re.search(r"соедините.*оператор|нужен оператор|верн\w*.*(?:деньг|плат[её]ж)|перенести номер", text, re.I))
     if handoff_requested:
-        yield {"type": "status", "label": "Подготавливаю данные для оператора…"}
+        yield {"type": "status", "label": "Подготавливаю данные для оператора"}
         async with open_stand_reads(STAND_URL, bearer) as stand:
             facts = extract_billing(await stand.read_profile())
         balance = format_money(facts.balance_kopecks) if facts.balance_kopecks is not None else "не подтверждён"
         yield {"type": "handoff", "summary": "Обращение требует оператора. Текущий баланс: " + balance,
                "question": _text(conversations.sanitize_replika(text), 500), "checked": ["Профиль текущего абонента"], "intent": "operator_requested"}
         return
-    classify_text = {"Остатки ГБ, минут и SMS": "Сколько осталось ГБ, минут и SMS",
+    if re.fullmatch(r"\s*(?:интернет|инет)\s*[?!.]*", text, re.I):
+        yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?", outcome="needs_input")
+        return
+    classify_text = {"Мой тариф и условия": "Какой у меня тариф", "Тариф": "Какой у меня тариф",
+                     "Настроить интернет / раздачу: Настроить мобильный интернет": "Настройки APN",
+                     "Закончились гигабайты": "Пакет исчерпан",
+                     "Остатки ГБ, минут и SMS": "Сколько осталось ГБ, минут и SMS",
                      "Добавить интернет": "Подключить пакет интернета",
                      "Управление роумингом": "Подключить услугу Роуминг"}.get(text, text)
     result = await classifier.classify(classify_text, [item.model_dump() for item in msg.history], msg.topic)
     if result.scope is Scope.OFF_TOPIC:
-        yield {"type": "message", "text": BOUNDARY_TEXT}
+        yield {"type": "message", "text": BOUNDARY_TEXT, "outcome": "off_topic"}
         return
 
     plan = plan_reads(result, text)
@@ -206,7 +234,7 @@ async def handle(msg: ChatIn, bearer: str):
         if len(exact) != 1:
             yield message("Выберите конкретную услугу. Цена и условия будут показаны перед подтверждением.", [
                 {"kind": "reply", "label": o.name, "text": ("Отключить" if deactivate else "Подключить") + " услугу «" + o.name + "»"}
-                for o in candidates[:8]])
+                for o in candidates[:8]], outcome="needs_input")
             return
         offer = exact[0]
         yield card(offer.name, [{"label": "Стоимость", "value": "Отключение бесплатно" if deactivate else format_money(offer.price_kopecks)},
@@ -215,52 +243,44 @@ async def handle(msg: ChatIn, bearer: str):
                      "service_id": offer.service_id, "action": "deactivate" if deactivate else "activate"}])
         return
     if not plan.profile and not plan.knowledge:
-        yield {"type": "message", "text": CLARIFY}
+        yield {"type": "message", "text": CLARIFY, "outcome": "needs_input"}
         return
 
     sent = False
     async with open_stand_reads(STAND_URL, bearer) as stand:
         if plan.profile:
-            yield {"type": "status", "label": "Проверяю данные текущего номера…"}
+            yield {"type": "status", "label": "Проверяю данные текущего номера"}
             profile = await stand.read_profile()
             internet = bool({Intent.INTERNET_DOWN, Intent.SLOW_INTERNET}.intersection(result.intents))
             if internet:
-                from_events, diagnosis = internet_events(profile)
+                from_events, diagnosis = internet_events(profile, slow=Intent.SLOW_INTERNET in result.intents)
                 for event in from_events:
                     yield event
                 sent = True
-                topic = {1: KnowledgeTopic.WHITE_LIST, 2: KnowledgeTopic.SIM_COOLDOWN, 8: KnowledgeTopic.APN}.get(diagnosis.cause)
-                if topic:
-                    for article in (await stand.search_kb(topic))[:1]:
-                        excerpt = _text(article.get("text"), 500)
-                        if excerpt:
-                            yield message(excerpt)
+                if diagnosis.cause == 8 and Intent.SLOW_INTERNET not in result.intents and KnowledgeTopic.APN not in plan.knowledge:
+                    yield message(_kb_answer(await stand.search_kb(KnowledgeTopic.APN), KnowledgeTopic.APN))
             if Intent.DISPUTE_CHARGE in result.intents:
-                for event in charge_events(profile):
+                for event in charge_events(profile, text):
                     yield event
                 sent = True
             if Intent.PAYMENT_MISSING in result.intents:
-                yield message("Проверил историю платежей. Если платёж отсутствует или вы не согласны с данными, передам вопрос оператору.", [operator_button()])
+                yield payment_event(profile)
                 sent = True
             if Intent.NO_CONNECTION in result.intents and not internet:
                 yield message("Что именно происходит: нет сети, не проходят исходящие или входящие звонки? "
-                              "Укажите место и когда началась проблема. Если нужна помощь специалиста, передам результаты проверки.", [operator_button()])
+                              "Укажите место и когда началась проблема. Если нужна помощь специалиста, передам результаты проверки.", [operator_button()], outcome="needs_input")
                 sent = True
             rows = _profile_rows(profile, result.intents)
-            if rows and not internet:
+            if rows:
                 yield {"type": "card", "title": "Данные по вашему номеру", "rows": rows}
                 sent = True
         for topic in plan.knowledge:
-            yield {"type": "status", "label": "Ищу инструкцию в базе знаний…"}
+            yield {"type": "status", "label": "Ищу инструкцию в базе знаний"}
             articles = await stand.search_kb(topic)
-            for article in articles[:1]:
-                title = _text(article.get("title"), 100)
-                excerpt = _text(article.get("text"), 500)
-                if excerpt:
-                    yield {"type": "message", "text": f"{title}\n\n{excerpt}" if title else excerpt}
-                    sent = True
+            yield message(_kb_answer(articles, topic))
+            sent = True
     if not sent:
-        yield message("Не удалось подтвердить ответ по доступным данным. Уточните вопрос.", [operator_button()])
+        yield message("Не удалось подтвердить ответ по доступным данным. Уточните вопрос.", [operator_button()], outcome="needs_input")
 
 
 
@@ -299,17 +319,29 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
 
     async def stream():
         answers = []
+        response_id = secrets.token_hex(16)
+        outcome = "answered"
         try:
             async for event in handle(body, authorization):
+                if event["type"] in {"handoff", "error"}:
+                    outcome = event["type"]
+                elif outcome == "answered" and event.get("outcome"):
+                    outcome = event["outcome"]
                 if conversation_id is not None:
                     text = _answer_text(event)
                     if text:
                         answers.append(text)
                 yield sse(event)
             if conversation_id is not None and answers:
-                await repo.append_turn(
+                saved = await repo.append_turn(
                     session.owner_id, conversation_id, _input_text(body), "\n\n".join(answers)[:4000],
+                    response_id=response_id, outcome=outcome,
                 )
+                if not saved:
+                    raise RuntimeError("Answer could not be persisted")
+                yield sse({"type": "completion", "response_id": response_id,
+                           "conversation_id": conversation_id, "outcome": outcome,
+                           "feedback_eligible": outcome == "answered"})
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
             text = "Войдите в приложение снова." if code in {401, 403} else "Стенд не подтвердил данные. Попробуйте позже."
@@ -345,7 +377,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware, allow_origins=ORIGINS, allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Session-Id"],
     )
     app.add_exception_handler(RequestValidationError, invalid_chat_input)
     db = db or Database(os.getenv("DATABASE_PATH", "agent.db"))
@@ -360,6 +392,7 @@ def create_app(
     app.state.stand = stand
     app.state.session_service = SessionService(SessionStore(db), stand)
     app.state.conversations = conversations.SqliteConversationRepository(db)
+    app.state.feedback = feedback.SqliteFeedbackRepository(db)
     app.state.allowed_origins = ORIGINS
     app.state.cookie_secure = (
         os.getenv("SESSION_COOKIE_SECURE", "").strip().lower() in {"1", "true", "yes", "on"}
@@ -369,6 +402,7 @@ def create_app(
         app.include_router(router, prefix=prefix)
         app.include_router(session_routes.router, prefix=prefix)
         app.include_router(conversations.router, prefix=prefix)
+        app.include_router(feedback.router, prefix=prefix)
     return app
 
 

@@ -45,6 +45,23 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at      REAL NOT NULL,
     UNIQUE (conversation_id, seq)
 );
+
+CREATE TABLE IF NOT EXISTS response_turns (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    message_seq     INTEGER NOT NULL,
+    outcome         TEXT NOT NULL,
+    created_at      REAL NOT NULL,
+    UNIQUE (conversation_id, message_seq)
+);
+CREATE TABLE IF NOT EXISTS response_feedback (
+    response_id TEXT PRIMARY KEY REFERENCES response_turns(id) ON DELETE CASCADE,
+    rating      TEXT NOT NULL CHECK (rating IN ('like', 'dislike')),
+    reason      TEXT,
+    comment     TEXT NOT NULL DEFAULT '',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
 """
 
 

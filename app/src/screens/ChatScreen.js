@@ -4,13 +4,14 @@ import {
   handoff, safeChatUrl, listConversations, createConversation, getConversation,
   renameConversation, deleteConversation,
 } from '../stand';
-import { IconBack, IconSend, IconCopy, IconCheck } from '../icons';
+import { IconBack, IconSend } from '../icons';
 import Hourglass from '../components/Hourglass';
 import ServiceSheet from '../components/ServiceSheet';
 import TopUpSheet from '../components/TopUpSheet';
 
 import ChatHistoryPanel from '../components/ChatHistoryPanel';
 import VoiceInput from '../components/VoiceInput';
+import AnswerFeedback from '../components/AnswerFeedback';
 import { chatPreview } from '../chatPreview';
 
 import { chatSections, questionMenus, questionPrompts, greeting as GREETING } from '../chatMenu';
@@ -38,9 +39,6 @@ function renderInline(text, keyBase, allowLinks) {
   return nodes;
 }
 const formatText = (t, allowLinks) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i, allowLinks)}</p>);
-
-const asHistoryText = (m) => m.text
-  || (m.card ? [m.card.title, ...(m.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
 
 function knownButtons(value) {
   return (Array.isArray(value) ? value : []).filter((button) => {
@@ -74,15 +72,18 @@ function listEntry(chat) {
   };
 }
 
-export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged, onSessionExpired }) {
+export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged, onSessionExpired, onBusyChange }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    onBusyChange?.(busy && active);
+    return () => onBusyChange?.(false);
+  }, [busy, active, onBusyChange]);
   const [waiting, setWaiting] = useState(false);    // ждём первое событие от агента
   const [persona, setPersona] = useState('assistant');
   const [topUp, setTopUp] = useState(null);         // кнопка пополнения { kind: 'topup', amount }
   const [sheet, setSheet] = useState(null);         // кнопка услуги, для которой открыт диалог подтверждения
-  const [copiedId, setCopiedId] = useState(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuTrail, setMenuTrail] = useState([]);
   const [questionContext, setQuestionContext] = useState('');
@@ -108,7 +109,11 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     endRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'end' });
   }, [messages, waiting, active]);
 
-  const push = useCallback((m) => setMessages((prev) => [...prev, { id: nid(), time: now(), ...m }]), []);
+  const push = useCallback((m) => {
+    const id = nid();
+    setMessages((prev) => [...prev, { id, time: now(), ...m }]);
+    return id;
+  }, []);
   const patch = useCallback((id, fn) => setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m))), []);
 
   const cancelTurn = useCallback(() => {
@@ -187,6 +192,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     let stepsId = null;
     let hasResult = false;
     let handedOff = false;
+    let lastResultId = null;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
     try {
       let conversationId = chatId;
@@ -211,13 +217,18 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         } else if (ev.type === 'message' && typeof ev.text === 'string') {
           closeSteps();
           hasResult = true;
-          push({ role: 'assistant', text: ev.text, buttons: knownButtons(ev.buttons) });
+          lastResultId = push({ role: 'assistant', text: ev.text, buttons: knownButtons(ev.buttons) });
         } else if (ev.type === 'card' && typeof ev.title === 'string' && Array.isArray(ev.rows)) {
           closeSteps();
           hasResult = true;
           const rows = ev.rows.filter((row) => row && typeof row.label === 'string'
             && (typeof row.value === 'string' || typeof row.value === 'number'));
-          push({ role: 'assistant', card: { title: ev.title, rows }, buttons: knownButtons(ev.buttons) });
+          lastResultId = push({ role: 'assistant', card: { title: ev.title, rows }, buttons: knownButtons(ev.buttons) });
+        } else if (ev.type === 'completion' && ev.conversation_id === conversationId
+          && typeof ev.response_id === 'string' && /^[a-f0-9]{32}$/.test(ev.response_id)) {
+          if (lastResultId && !handedOff && ev.feedback_eligible === true && ev.outcome === 'answered') {
+            patch(lastResultId, (m) => ({ ...m, responseId: ev.response_id, conversationId, feedbackEligible: true }));
+          }
         } else if (ev.type === 'handoff' && !handedOff) {
           closeSteps();
           hasResult = true;
@@ -337,12 +348,6 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     onProfileChanged?.();
   };
 
-  const copy = (m) => {
-    navigator.clipboard?.writeText(asHistoryText(m)).catch(() => {});
-    setCopiedId(m.id);
-    setTimeout(() => setCopiedId(null), 1500);
-  };
-
   const currentChat = () => ({
     id: chatId,
     title: chats.find((chat) => chat.id === chatId)?.title || messages.find((m) => m.role === 'user')?.text.slice(0, 60) || 'Новый чат',
@@ -362,6 +367,8 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     setGreetingText(greeting?.content || GREETING.text);
     setMessages(history.map((message) => ({
       id: nid(), role: message.role, text: message.content,
+      responseId: message.response_id, conversationId: detail.id,
+      feedbackEligible: message.feedback_eligible === true, feedback: message.feedback,
     })));
     setMenuTrail([]);
     setQuestionContext('');
@@ -452,7 +459,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     <>
       <div className="conv">
         <button className="conv-back" onClick={onBack} aria-label="Назад"><IconBack /></button>
-        <div className="conv-av">
+        <div className={'conv-av' + (persona === 'operator' ? '' : ' ai-glass-avatar')}>
           <img src={`${process.env.PUBLIC_URL}/${persona === 'operator' ? 'operator.jpg' : 'assistent.jpg'}`} alt="" />
         </div>
         <div className="conv-meta">
@@ -507,13 +514,10 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
                 )}
                 {m.time && <span className="t">{m.time}</span>}
               </div>
-              {!isUser && !m.system && m.id !== GREETING.id && (
-                <div className="msg-actions">
-                  <button className={'msg-action' + (copiedId === m.id ? ' done' : '')} onClick={() => copy(m)}>
-                    {copiedId === m.id ? <IconCheck /> : <IconCopy />}
-                    {copiedId === m.id ? 'Скопировано' : 'Копировать'}
-                  </button>
-                </div>
+              {!isUser && !m.system && !m.error && m.feedbackEligible && m.responseId && (
+                <AnswerFeedback key={m.responseId} conversationId={m.conversationId} responseId={m.responseId}
+                  initial={m.feedback} onSessionExpired={onSessionExpired}
+                  onSaved={(feedback) => patch(m.id, (item) => ({ ...item, feedback }))} />
               )}
             </React.Fragment>
           );
@@ -539,13 +543,20 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       {historyOpen && (
         <ChatHistoryPanel chats={visibleChats} currentId={chatId}
           busy={historyBusy || handoffPending.current || (busy && (!chatId || chatPreview))}
-          loading={historyLoading} error={historyError} operatorDisabled={busy}
+          loading={historyLoading} error={historyError}
           onRetry={() => { setHistoryError(''); setHistoryRetry((value) => value + 1); }} onClose={closeHistory}
-          onNew={() => openChat(null)} onSelect={openChat} onRename={renameChat} onDelete={deleteChat}
-          onOperator={() => { closeHistory(); setQuestionContext(''); send('Соедините с оператором', undefined, ''); }} />
+          onNew={() => openChat(null)} onSelect={openChat} onRename={renameChat} onDelete={deleteChat} />
       )}
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
-        onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Оплата подтверждена стендом. Проверьте обновлённый баланс или повторите диагностику.' }); onProfileChanged?.(); }} />}
+        onDone={(payment) => {
+          setTopUp(null);
+          const value = Number(payment?.amount_rub);
+          const amount = Number.isFinite(value) && value >= 1
+            ? new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' }).format(value) : '';
+          push({ role: 'assistant', system: true,
+            text: amount ? `Пополнение баланса на ${amount} подтверждено.` : 'Пополнение баланса подтверждено.' });
+          onProfileChanged?.();
+        }} />}
       {sheet && <ServiceSheet button={sheet} onDone={onServiceDone} onClose={() => setSheet(null)} />}
     </>
   );
