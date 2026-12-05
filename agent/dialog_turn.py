@@ -179,6 +179,7 @@ DATA_SIZE = re.compile(r"\b\d{1,3}\s*(?:гб|гигабайт\w*)\b")
 ADD_DATA = re.compile(r"\b(?:добав\w*|докуп\w*)\s+(?:мне\s+)?(?:в\s+)?(?:интернет\w*|инет|гб)\b")
 SUBSCRIPTION_CHARGE = re.compile(r"\b(?:за какую(?: из них)?|по какой из них)\b.{0,34}\bсписани\w*")
 SUBSCRIPTION_SCOPE = re.compile(r"\bподписк\w*\s+или\s+(?:друг\w*\s+)?услуг\w*\b")
+SUBSCRIPTION = re.compile(r"\bподписк\w*\b")
 RECURRING_EXTRAS = re.compile(
     r"(?=.*\b(?:каждый день|ежедневно|раз в (?:сутки|день|месяц)|регулярно)\b)"
     r"(?=.*\b(?:кроме|помимо|сверх)\s+(?:моего\s+)?(?:тариф\w*|абон\s*плат\w*)\b)"
@@ -414,9 +415,10 @@ def _local_requests(text: str) -> list[TopicRequest]:
             elif TARIFF_INCLUSIONS.search(clause):
                 hits.pop(Intent.TARIFF_INFO, None)
                 view = "tariff_included"
-            elif re.search(r"\b(?:доступн\w*|нов\w*)\s+подписк\w*\b", clause):
+            elif (re.search(r"\b(?:доступн\w*|нов\w*)\s+подписк\w*\b", clause)
+                  or SUBSCRIPTION.search(clause) and NEW_SERVICE.search(clause)):
                 view = "available_subscriptions"
-            elif re.search(r"\bподписк\w*\b|\bплатн\w+ услуг\w*\b", clause):
+            elif SUBSCRIPTION.search(clause) or re.search(r"\bплатн\w+ услуг\w*\b", clause):
                 view = "paid_subscriptions"
             elif re.search(r"\b(?:включенн\w*|бесплатн\w*) услуг\w*\b", clause):
                 view = "tariff_included"

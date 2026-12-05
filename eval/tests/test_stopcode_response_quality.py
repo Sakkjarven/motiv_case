@@ -52,6 +52,10 @@ async def chat(monkeypatch, tmp_path, request):
          "conditions": "Оплата ежедневно", "is_active": True, "can_activate": False, "can_deactivate": True}
         for service_id, name, rate in [(2101, "Мелодия вместо гудка", 3), (2102, "Гороскоп дня", 15)]
     ]
+    snapshot["available_services"].append({
+        "id": 2103, "name": "Тестовая подписка", "price_rub": 10, "period": "в месяц",
+        "conditions": "Оплата раз в месяц", "is_active": False, "can_activate": True, "can_deactivate": False,
+    })
     responses = []
     calls = []
 
@@ -222,6 +226,15 @@ async def test_recurring_costs_fall_back_to_the_subscription_view_even_without_t
     result = await send("Что у меня тянет деньги каждый день, кроме тарифа?")
     card = next(event for event in result if event.get("title") == "Подключённые платные подписки")
     assert {row["value"] for row in card["rows"]} == {"3,00 ₽, в сутки", "15,00 ₽, в сутки"}
+
+
+@pytest.mark.asyncio
+async def test_can_connect_question_lists_available_subscriptions_after_viewing_active_ones(chat):
+    send, _, _ = chat
+    await send("Что у меня тянет деньги каждый день, кроме тарифа?")
+    result = await send("Какие платные подписки можно подключить?")
+    card = next(event for event in result if event.get("title") == "Доступные платные подписки")
+    assert card["rows"] == [{"label": "Тестовая подписка", "value": "10,00 ₽, в месяц"}]
 
 
 @pytest.mark.asyncio
