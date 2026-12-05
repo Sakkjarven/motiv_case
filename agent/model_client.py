@@ -117,7 +117,9 @@ def _usage(raw: object) -> TokenUsage | None:
     ) else None
 
 
-async def complete(messages: list[dict], *, timeout: float = 120, temperature: float = 0.2) -> Completion:
+async def complete(
+    messages: list[dict], *, timeout: float = 120, temperature: float = 0.2, max_tokens: int | None = None,
+) -> Completion:
     started = time.monotonic()
     status = "error"
     usage = None
@@ -126,8 +128,11 @@ async def complete(messages: list[dict], *, timeout: float = 120, temperature: f
         check_configuration()
         # A single deadline covers OAuth and a possible refresh plus retry.
         async with asyncio.timeout(timeout):
-            data = await _request_completion(messages, timeout, temperature)
-        reply = data["choices"][0]["message"]["content"]
+            data = await _request_completion(messages, timeout, temperature, max_tokens)
+        message = data["choices"][0]["message"]
+        if not isinstance(message, dict) or message.get("tool_calls") or message.get("function_call"):
+            raise ValueError("tool invocation is not available in this client")
+        reply = message.get("content")
         if reply is not None and not isinstance(reply, str):
             raise ValueError("invalid message content")
         reported_model = data.get("model")
@@ -162,10 +167,14 @@ async def complete(messages: list[dict], *, timeout: float = 120, temperature: f
         })
 
 
-async def _request_completion(messages: list[dict], timeout: float, temperature: float) -> dict:
+async def _request_completion(
+    messages: list[dict], timeout: float, temperature: float, max_tokens: int | None,
+) -> dict:
     is_gigachat = LLM_BASE_URL == GIGACHAT_BASE_URL
 
     payload = {"model": LLM_MODEL, "messages": messages, "temperature": temperature}
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     async with httpx.AsyncClient(
         base_url=LLM_BASE_URL,
         timeout=timeout,

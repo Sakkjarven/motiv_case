@@ -163,7 +163,7 @@ class IntentClassifier:
         self._timeout = timeout
 
     async def _complete(self, messages: list[dict]) -> Completion:
-        return await complete(messages, timeout=self._timeout, temperature=0)
+        return await complete(messages, timeout=self._timeout, temperature=0, max_tokens=160)
 
     async def classify(
         self,
