@@ -181,7 +181,8 @@ class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         events = await send("Проверь баланс")
                         self.assertIn("Баланс", json.dumps(events, ensure_ascii=False))
                         events = await send("а сколько он стоит?")
-                        self.assertIn("Уточните, стоимость чего", events[-1]["text"])
+                        answers = [event for event in events if event["type"] == "message"]
+                        self.assertIn("Уточните, стоимость чего", answers[-1]["text"])
             finally:
                 database.close()
 
@@ -221,8 +222,9 @@ class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         second = await client.post("/api/chat", json={"message": "нет сети, со вчера", "conversation_id": conversation_id}, headers=origin)
                         events = [json.loads(line[6:]) for line in second.text.splitlines() if line.startswith("data: ")]
                         self.assertNotIn(main.CONNECTION_QUESTION, second.text)
-                        self.assertIn("уточнение получил", events[-1]["text"])
-                        self.assertEqual(events[-1]["buttons"][0]["text"], "Соедините с оператором")
+                        answers = [event for event in events if event["type"] == "message"]
+                        self.assertIn("уточнение получил", answers[-1]["text"])
+                        self.assertEqual(answers[-1]["buttons"][0]["text"], "Соедините с оператором")
                         self.assertFalse(any(event["type"] == "handoff" for event in events))
             finally:
                 database.close()
