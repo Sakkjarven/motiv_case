@@ -60,16 +60,16 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("inet.ycc.ru", main._kb_answer([{"text": "Настройки точки доступа отсутствуют."}],
                                                        main.KnowledgeTopic.APN))
 
-    async def test_apn_failure_continuation_requests_handoff(self):
+    async def test_apn_failure_continuation_offers_handoff(self):
         body = {"message": "Не помогло", "history": [
             {"role": "user", "content": "Не работает интернет"},
             {"role": "assistant", "content": "Проверьте настройки APN.\n\nПроверить результат настройки:"},
         ]}
         _, events, calls = await self.request(body, profile())
-        self.assertEqual(calls, ["GET /profile"])
-        handoff = next(event for event in events if event["type"] == "handoff")
-        self.assertIn("APN", handoff["summary"])
-        self.assertIn("по сообщению абонента", handoff["summary"])
+        self.assertEqual(calls, [])
+        self.assertNotIn("handoff", [event["type"] for event in events])
+        self.assertIn("APN", events[-1]["text"])
+        self.assertEqual(events[-1]["buttons"][0]["text"], "Соедините с оператором")
 
     async def test_empty_pack_only_offers_available_service(self):
         data = profile()

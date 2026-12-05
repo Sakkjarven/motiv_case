@@ -5,13 +5,15 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 if __package__:
     from .model_client import Completion, ModelError, TokenUsage, complete
+    from .support_queries import ADD_DATA, CHARGE_REF, REFUND, SERVICE_ACTION, charge_month
 else:
     from model_client import Completion, ModelError, TokenUsage, complete
+    from support_queries import ADD_DATA, CHARGE_REF, REFUND, SERVICE_ACTION, charge_month
 
 
 class Scope(StrEnum):
@@ -47,7 +49,7 @@ NO_SIGNAL = (
 )
 RULES = {
     Intent.INTERNET_DOWN: r"\b(?:инет|интернет)\b.{0,28}\b(?:не\s*(?:работ|паш|груз)\w*|пропал\w*|отвалил\w*)|(?:нет|пропал|отвалил\w*|не\s+(?:работ|паш)\w*)\s+(?:мобильн\w*\s+)?(?:инета|интернет\w*)\b",
-    Intent.TARIFF_INFO: r"^(?:тариф|покажи(?:те)? (?:мой )?тариф)[?.! ]*$|\b(?:какой|мой|текущий|название)\b.{0,22}\bтариф\w*",
+    Intent.TARIFF_INFO: r"^(?:тариф|покажи(?:те)? (?:мой )?тариф)[?.! ]*$|\b(?:какой|мой|свой|текущий|название)\b.{0,22}\bтариф\w*|\bсколько\s+стоит\b.{0,30}\bтариф\w*",
     Intent.NO_CONNECTION: (
         NO_SIGNAL + r"|\bнет\s+связи\b|\bне\s+(?:могу\s+)?дозвон\w*"
         r"|\bсеть\s+(?:все\s+равно\s+)?не\s+работает\b"
@@ -58,17 +60,44 @@ RULES = {
     Intent.DISPUTE_CHARGE: r"\bза что\s+(?:(?:я|мы)\s+)?(?:оплат|платил|заплат)\w*|\b(?:какая|последняя) операция\b|\bпоследнее списание\b|\b(?:почему|за что|за какую|откуда)\b.{0,30}\b(?:списа|снял)\w*|\b(?:оспор\w*|верн\w*)\b.{0,22}\b(?:списа\w*|деньг\w*|платеж\w*)",
     Intent.PAYMENT_MISSING: r"\bпоследн\w* (?:платеж|пополнение)\b|\b(?:плат[её]ж\w*|пополн\w*|оплати\w*)\b.{0,55}\b(?:не\s+(?:приш|зачис|поступ)\w*|баланс\s+(?:тот же|не изменился))",
     Intent.NUMBER_BLOCK: r"\b(?:заблокир|разблокир|блокиров)\w*.{0,26}\b(?:номер|сим|sim)\w*|\b(?:потерял\w*|украл\w*|потерян\w*)\b.{0,20}\b(?:сим|sim|телефон)\w*|\b(?:сим|sim|телефон)\w*.{0,20}\b(?:украл\w*|потерял\w*|потерян\w*)",
-    Intent.SLOW_INTERNET: r"\b(?:медлен\w*|тормоз\w*)\b.{0,25}\b(?:инет|интернет)\w*|\b(?:инет|интернет)\w*\b.{0,22}\b(?:медлен\w*|еле\s+груз\w*|тормоз\w*)",
+    Intent.SLOW_INTERNET: r"\b(?:медлен\w*|тормоз\w*)\b.{0,25}\b(?:инет|интернет)\w*|\b(?:инет|интернет)\w*\b.{0,35}\b(?:медлен\w*|еле\s+груз\w*|тормоз\w*|груз\w*\s+(?:по\s+минут\w*|очень\s+долго))",
     Intent.CHANGE_TARIFF: r"\b(?:смени|меня(?:ть|й|ем)|поменя|выбра|измен)\w*.{0,18}\bтариф\w*|\bперейти\s+на\s+(?:другой|новый)\s+тариф\w*",
-    Intent.DEACTIVATE_SERVICE: r"\b(?:отключ|убер|отмен)\w*.{0,24}\b(?:услуг|подписк|пакет|опци)\w*",
+    Intent.DEACTIVATE_SERVICE: r"\b(?:отключ|убер|отмен)\w*.{0,24}\b(?:услуг|подписк|пакет|опци|роуминг)\w*",
     Intent.ROAMING: r"\bроуминг\w*",
     Intent.DEVICE_SETTINGS: r"\bнастро(?:ить|йки) (?:мобильн\w* )?интернет\w*|\bapn\b|\bточк\w*\s+доступа\b|\b(?:разда|разошар)\w*.{0,22}\b(?:инет|интернет)\w*|\bрежим\s+модема\b",
-    Intent.CHARGE_DATE: r"\bкогда\b.{0,28}\b(?:спиш|списан|абонплат|сним)\w*|\bдата\s+(?:списани|оплат)\w*",
+    Intent.CHARGE_DATE: r"\bкогда\b.{0,28}\b(?:спиш|списан|абонплат|сним)\w*|\bдат\w*\s+(?:списани|оплат)\w*|\bследующ\w*\s+списани\w*",
     Intent.PACKAGE_LIMIT: r"\bсколько (?:осталось )?(?:у меня )?интернета\b|\b(?:остаток|остал|сколько|кончил|законч|исчерпа)\w*.{0,23}\b(?:гб|гиг|мину|трафик|пакет)\w*|\bпакет\b.{0,16}\b(?:кончил|законч|исчерпа)\w*",
-    Intent.ACTIVATE_SERVICE: r"\b(?:подключ|добав|докуп)\w*.{0,28}\b(?:гб|гиг|пакет|услуг|опци)\w*",
+    Intent.ACTIVATE_SERVICE: r"\b(?:подключ|добав|докуп)\w*.{0,28}\b(?:гб|гиг|пакет|услуг|опци|роуминг)\w*",
     Intent.BALANCE: r"\b(?:мой\s+баланс|провер\w*\s+баланс|сколько\b.{0,23}\bна\s+сч[её]те)\b",
 }
 RULES = {intent: re.compile(pattern) for intent, pattern in RULES.items()}
+PAST_CHARGE = re.compile(
+    r"\b(?:вчера|сегодня)\b.{0,32}\b(?:списани\w*|списал\w*|снял\w*)\b"
+    r"|\bсписани\w*\s+(?:за\s+)?(?:вчера|сегодня)\b"
+    r"|\b(?:пред)?последн\w*\s+(?:платн\w*\s+)?списани\w*"
+)
+
+
+def rule_intents(clause: str) -> tuple[Intent, ...]:
+    hits = {intent: match.start() for intent, rule in RULES.items() if (match := rule.search(clause))}
+    if ADD_DATA.search(clause):
+        hits[Intent.ACTIVATE_SERVICE] = ADD_DATA.search(clause).start()
+    if PAST_CHARGE.search(clause) or CHARGE_REF.fullmatch(clause) or (
+        charge_month(clause) and re.search(r"\bсписани\w*\b", clause) and Intent.CHARGE_DATE not in hits
+    ):
+        hits[Intent.DISPUTE_CHARGE] = 0
+        if not re.search(r"\bследующ\w*|\bкогда\s+(?:спиш|сним)", clause):
+            hits.pop(Intent.CHARGE_DATE, None)
+    if REFUND.search(clause) and not re.search(r"за что|почему", clause):
+        hits.pop(Intent.DISPUTE_CHARGE, None)
+    if Intent.PAYMENT_MISSING in hits:
+        hits.pop(Intent.BALANCE, None)
+    if {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE} & hits.keys():
+        hits.pop(Intent.ROAMING, None)
+        if re.search(r"\bне\s+(?:надо\s+|нужно\s+)?(?:подключ|отключ|добав|докуп)\w*", clause):
+            hits.pop(Intent.ACTIVATE_SERVICE, None)
+            hits.pop(Intent.DEACTIVATE_SERVICE, None)
+    return tuple(sorted(hits, key=hits.get))
 GREETING = re.compile(r"(?:\s*(?:здравствуйте|привет|добрый (?:день|вечер)|оператор|специалист)[!.,\s]*)+")
 OFF_TOPIC = re.compile(r"\b(?:столиц\w*\s+\w+|рецепт\w*|задач\w*\s+по\s+математик\w*)\b")
 TELECOM = re.compile(r"\b(?:мотив\w*|роуминг\w*|интернет\w*|инет|сим\w*|связ\w*|тариф\w*|баланс\w*|списа\w*|услуг\w*|звон\w*|номер\w*|sms|смс)\b")
@@ -205,7 +234,9 @@ class IntentClassifier:
             return Classification(Scope.MOTIV, (selected[topic],)) if topic in selected else Classification(Scope.UNCLEAR)
         if GREETING.fullmatch(clean):
             return Classification(Scope.UNCLEAR)
-        hits = tuple(intent for intent, pattern in RULES.items() if pattern.search(clean))
+        hits = tuple(dict.fromkeys(intent
+                                   for clause in re.split(r"[!?;]+\s*|\s+(?:и|а также)\s+", clean)
+                                   for intent in rule_intents(clause))) or rule_intents(clean)
         # Mixed questions and referential replies go through the contextual classifier.
         if len(hits) == 1 and not OFF_TOPIC.search(clean) and not re.search(r"[?;].+\w", clean):
             amount = AMOUNT.search(text)
@@ -219,7 +250,7 @@ class IntentClassifier:
 
         fallback = Scope.MOTIV if hits or TELECOM.search(clean) else Scope.UNCLEAR
         if not self._use_llm:
-            return Classification(fallback, source="fallback")
+            return Classification(fallback, hits, source="fallback")
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps({
@@ -229,14 +260,24 @@ class IntentClassifier:
         try:
             reply = await asyncio.wait_for(self._model(messages), timeout=self._timeout)
         except TimeoutError:
-            return Classification(fallback, source="fallback", model_attempted=True, model_status="timeout")
+            return Classification(fallback, hits, source="fallback", model_attempted=True, model_status="timeout")
         except RuntimeError as exc:
             status = exc.status if isinstance(exc, ModelError) else "provider_error"
-            return Classification(fallback, source="fallback", model_attempted=True, model_status=status)
+            return Classification(fallback, hits, source="fallback", model_attempted=True, model_status=status)
         try:
-            return _parse(reply, text)
+            parsed = _parse(reply, text)
+            if not hits:
+                return parsed
+            inferred = tuple(intent for intent in parsed.intents
+                             if intent not in {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}
+                             or SERVICE_ACTION.search(clean))
+            if Intent.DISPUTE_CHARGE in hits and Intent.CHARGE_DATE not in hits and (
+                PAST_CHARGE.search(clean) or charge_month(clean)
+            ):
+                inferred = tuple(intent for intent in inferred if intent != Intent.CHARGE_DATE)
+            return replace(parsed, scope=Scope.MOTIV, intents=tuple(dict.fromkeys((*hits, *inferred)))[:3])
         except (ValueError, TypeError, KeyError):
             return Classification(
-                fallback, source="fallback", model_attempted=True, model_status="invalid_classification",
+                fallback, hits, source="fallback", model_attempted=True, model_status="invalid_classification",
                 model_name=reply.model, model_elapsed_ms=reply.elapsed_ms, usage=reply.usage,
             )

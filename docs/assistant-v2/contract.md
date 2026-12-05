@@ -13,7 +13,7 @@
 | `topic` | `internet\|calls\|connection\|charges\|payment\|tariff\|balance\|services\|roaming\|device\|conversation\|other_motiv`. |
 | `intent` | Один из действующих `Intent` в `agent/intent_classifier.py` или null. Это кандидат на маршрут. |
 | `refers_to` | ID темы, факта или ожидаемого уточнения из `TurnContext` или null. |
-| `slots` | Объект `destination`, `charge_ordinal`, `day`, `symptom`, `aspect`, `service_name`, `step_result`. Все ключи обязательны и допускают null. |
+| `slots` | Объект `destination`, `charge_ordinal`, `day`, `symptom`, `aspect`, `service_name`, `step_result`. Эти ключи обязательны и допускают null. Дополнительное поле `charge_month` необязательное и принимает `current`, `MM`, `YYYY-MM` или null. |
 | `needs_articles` | Boolean. Сервер независимо решает, разрешён ли поиск и нужен ли он. |
 
 `charge_ordinal` принимает `last|previous`. `day` принимает `today|yesterday`. `symptom` принимает `no_network|outgoing|incoming|internet_down|slow`. `aspect` принимает `calls|internet|sms|tariff|balance`. `step_result` принимает `helped|not_helped` для результата совета, `accepted|declined` для ответа на предложение. Сервер сверяет результат с видом `pending`. Согласие на действие проверяется независимо от вывода модели. `destination` и `service_name` берутся из очищенной реплики или связанного контекста. Максимум 80 символов. Сокращения и нормализация страны допустимы только при проверяемом соответствии сказанному. Значения из текста заявлены абонентом и отдельно сверяются по источникам.

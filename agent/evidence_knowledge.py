@@ -324,7 +324,9 @@ async def collect_knowledge(
         if not usable_rates:
             bundle.missing.append("kb_roaming_rate")
             if bundle.next_step is None:
-                bundle.next_step = NextStep(kind="advise", guidance="Стоимость звонков для этой страны в базе знаний не подтверждена.")
+                bundle.next_step = NextStep(
+                    kind="advise", guidance=f"Стоимость звонков для страны {query.destination} в базе знаний не подтверждена.",
+                )
         for label, amount, article_id in usable_rates:
             fact_number = len(bundle.facts) + 1
             bundle.facts.append(Fact(

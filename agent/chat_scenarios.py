@@ -107,68 +107,36 @@ def internet_events(profile, *, slow=False):
     if diagnosis.cause == C.CHECK_APN and not slow:
         events.append(message("Проверить результат настройки:", [
             reply("Помогло", "Спасибо, интернет заработал"),
-            reply("Не помогло", "После проверки APN интернет не работает, нужен оператор"),
+            reply("Не помогло", "После проверки APN не помогло"),
         ], outcome="needs_input"))
     return events, diagnosis
 
 
 def charge_events(profile, text=""):
-    details = profile.get("detalization")
-    details = details if isinstance(details, dict) else {}
-    day = None
-    relative_day = re.search(r"\b(сегодня|вчера|вчерашн\w*)\b", text, re.I)
-    if relative_day:
-        # Stand operation timestamps are local wall times for the MOTIV region.
-        day = datetime.now(timezone(timedelta(hours=5))).date()
-        if relative_day[0].lower().startswith("вчера"):
-            day -= timedelta(days=1)
-    period = f" за {day:%d.%m.%Y}" if day else ""
-    operations = details.get("operations")
-    if not isinstance(operations, list):
-        return [message(f"Детализация недоступна. Проверить списания{period} не удалось.", [operator_button()], outcome="needs_input")]
-    valid = []
-    for row in operations:
-        if not isinstance(row, dict):
+    # The legacy SSE renderer uses the same operation selection and IDs as dialog v2.
+    if __package__:
+        from .dialog_contracts import Slots, TopicRequest
+        from .evidence_charges import collect_charge_evidence
+        from .support_queries import CHARGE_REF, charge_selectors, normalized
+    else:
+        from dialog_contracts import Slots, TopicRequest
+        from evidence_charges import collect_charge_evidence
+        from support_queries import CHARGE_REF, charge_selectors, normalized
+
+    ref = CHARGE_REF.fullmatch(normalized(text).rstrip("?!.,"))
+    request = TopicRequest(
+        topic="charges", intent="dispute_charge", refers_to=ref[1] if ref else None,
+        needs_articles=False, slots=Slots(**(dict.fromkeys(Slots.model_fields) | charge_selectors(text))),
+    )
+    bundle = collect_charge_evidence(profile, [request], datetime.now(timezone.utc))
+    events = [message(fact.display_value.replace("нет платных списаний", "нет списаний"))
+              for fact in bundle.facts if fact.kind == "status"]
+    for event in bundle.events:
+        if event["title"] != "Платное списание":
+            events.append(event)
             continue
-        price = kopecks(row.get("price"))
-        date = row.get("date")
-        if price is not None and price > 0 and isinstance(date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", date):
-            try:
-                stamp = datetime.fromisoformat(date)
-            except ValueError:
-                continue
-            if day is None or stamp.date() == day:
-                valid.append((stamp, price, row))
-    valid.sort(key=lambda item: item[0], reverse=True)
-    if not valid:
-        return [message(f"В доступной детализации нет списаний{period}.")]
-    facts = extract_billing(profile)
-    categories = details.get("categories")
-    categories = {entry["id"]: entry["name"] for entry in categories
-                  if isinstance(entry, dict) and type(entry.get("id")) is int
-                  and isinstance(entry.get("name"), str) and 0 < len(entry["name"]) <= 80
-                  } if isinstance(categories, list) else {}
-    events = []
-    limit = 3 if day or re.search(r"списания|операции|истори", text, re.I) else 1
-    if day and len(valid) > limit:
-        events.append(message(f"Списаний{period}: {len(valid)}. Показываю последние {limit} за этот день."))
-    for date, price, row in valid[:limit]:
-        offer = next((o for o in facts.offers if o.service_id == row.get("service_id")), None)
-        kind = {"call": "Звонок", "sms": "SMS", "fee": "Начисление"}.get(row.get("type"), "Списание")
-        if row.get("type") == "fee" and type(row.get("category_id")) is int:
-            kind = categories.get(row["category_id"], kind).capitalize()
-        name = row.get("name") or (offer.name if offer else "")
-        if not isinstance(name, str) or len(name) > 100 or not name.strip():
-            name = ""
-        label = f"{kind}: {name}" if name else kind
-        if not name and kind in {"Списание", "Начисление"}:
-            label += " (назначение не указано)"
-        buttons = []
-        if offer and offer.is_active and offer.can_deactivate:
-            buttons.append({"kind": "service", "label": "Отключить услугу", "service_id": offer.service_id,
-                            "action": "deactivate"})
-        stamp = date.strftime("%d.%m.%Y %H:%M")
-        events.append(message(f"{stamp} · {label} · {format_money(price)}.", buttons))
+        description = " · ".join(row["value"] for row in event["rows"])
+        events.append(message(description + ".", event.get("buttons")))
     return events
 
 

@@ -10,15 +10,17 @@ from hashlib import sha256
 from typing import Any
 
 if __package__:
-    from .chat_scenarios import card
+    from .chat_scenarios import card, reply
     from .dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest
     from .domain.billing import extract_billing, format_money, kopecks
     from .redaction import sanitize_replika
+    from .support_queries import CHARGE_REFERENCE_PATTERN, month_for_period
 else:
-    from chat_scenarios import card
+    from chat_scenarios import card, reply
     from dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest
     from domain.billing import extract_billing, format_money, kopecks
     from redaction import sanitize_replika
+    from support_queries import CHARGE_REFERENCE_PATTERN, month_for_period
 
 
 # Stand timestamps without an offset are MOTIV local wall times. The profile
@@ -31,7 +33,9 @@ _OPERATION_TIMESTAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?"
 )
-_OPERATION_REF = re.compile(r"charge\.[0-9a-f]{24}")
+_OPERATION_REF = re.compile(CHARGE_REFERENCE_PATTERN)
+# Letters keep a reference from being mistaken for a typed phone number.
+_REFERENCE_ALPHABET = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
 _UNSAFE_LABEL = re.compile(
     r"[<>{}]|://|\[[^\]]+\]\(|(?<![\w.])(?:[a-z0-9-]+\.)+(?:[a-z]{2,24}|рф)(?!\w)", re.I,
 )
@@ -129,7 +133,8 @@ def _read_charges(
                        category_id if type(category_id) is int else None)
             occurrences[row_key] += 1
             identity = f"row:{row_key!r}:{occurrences[row_key]}"
-        ref = "charge." + sha256(identity.encode(errors="backslashreplace")).hexdigest()[:24]
+        digest = sha256(identity.encode(errors="backslashreplace")).hexdigest()[:24]
+        ref = "charge." + digest.translate(_REFERENCE_ALPHABET)
         deactivate_id = None
         if offer and offer.service_id <= 2**53 - 1 and offer.is_active and offer.can_deactivate:
             deactivate_id = offer.service_id
@@ -139,7 +144,7 @@ def _read_charges(
     return charges, uncertain
 
 
-def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: datetime) -> None:
+def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: datetime, *, selectable: bool) -> None:
     fields = (
         (f"charge_date_{index}", "date", "Дата и время списания", charge.stamp.strftime("%d.%m.%Y %H:%M")),
         (f"charge_label_{index}", "charge_label", "Назначение списания", charge.label),
@@ -148,10 +153,10 @@ def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: dateti
     bundle.facts.extend(Fact(id=fact_id, kind=kind, label=label, display_value=value,
                              source="profile", as_of=now, subject_ref=charge.ref)
                         for fact_id, kind, label, value in fields)
-    buttons = None
+    buttons = [reply("Разобрать списание", f"Разобрать списание {charge.ref}")] if selectable else []
     if charge.deactivate_id is not None:
-        buttons = [{"kind": "service", "label": "Отключить услугу",
-                    "service_id": charge.deactivate_id, "action": "deactivate"}]
+        buttons.append({"kind": "service", "label": "Отключить услугу",
+                        "service_id": charge.deactivate_id, "action": "deactivate"})
     bundle.events.append(card("Платное списание", [{"label": label, "value": value}
                                                    for _, _, label, value in fields], buttons))
 
@@ -171,27 +176,37 @@ def collect_charge_evidence(
     charges, uncertain = _read_charges(profile, details, operations, local_now) if available else ([], [])
     selectors = {}
     for request in requests:
-        day, ordinal = request.slots.day, request.slots.charge_ordinal
+        day, ordinal, month = request.slots.day, request.slots.charge_ordinal, request.slots.charge_month
+        month = None if day else month
         ref = request.refers_to
-        ref = ref if not day and not ordinal and ref and _OPERATION_REF.fullmatch(ref) else None
-        selectors[(day, ordinal or (None if day or ref else "last"), ref)] = None
+        ref = ref if not (day or ordinal or month) and ref and _OPERATION_REF.fullmatch(ref) else None
+        selectors[(day, ordinal or (None if day or month or ref else "last"), month, ref)] = None
     bundle = EvidenceBundle()
     shown: set[int] = set()
     reported_days: set[str] = set()
-    for day, ordinal, ref in selectors:
-        suffix = "_".join(part for part in (day, ordinal, ref) if part)
+    for day, ordinal, month, ref in selectors:
+        suffix = "_".join(part for part in (day, ordinal, month, ref) if part)
         target = local_now.date() - timedelta(days=int(day == "yesterday")) if day else None
-        period = f" за {target:%d.%m.%Y}" if target else ""
-        if target and day not in reported_days:
-            bundle.facts.append(Fact(id=f"charge_period_{day}", kind="date", label="Проверяемая дата списаний",
-                                     display_value=f"{target:%d.%m.%Y}", source="regulation", as_of=now,
-                                     subject_ref=f"charge_period.{day}"))
-            reported_days.add(day)
+        month_key = month_for_period(month, local_now.date()) if month else None
+        period_key = day or month
+        period_value = target.strftime("%d.%m.%Y") if target else (
+            f"{month_key[1]:02}.{month_key[0]}" if month_key else ""
+        )
+        period = f" за {period_value}" if period_value else ""
+        if period_key and period_key not in reported_days:
+            bundle.facts.append(Fact(id=f"charge_period_{period_key}", kind="date", label="Проверяемый период списаний",
+                                     display_value=period_value, source="regulation", as_of=now,
+                                     subject_ref=f"charge_period.{period_key}"))
+            reported_days.add(period_key)
 
+        def in_period(stamp: datetime) -> bool:
+            return (target is None or stamp.date() == target) and (
+                month_key is None or (stamp.year, stamp.month) == month_key
+            )
         selection = [(index, charge) for index, charge in enumerate(charges, 1)
-                     if target is None or charge.stamp.date() == target]
+                     if in_period(charge.stamp)]
         incomplete = [(stamp, position) for stamp, position in uncertain
-                      if stamp is None or target is None or stamp.date() == target]
+                      if stamp is None or in_period(stamp)]
         if ref:
             selection = [(index, charge) for index, charge in selection if charge.ref == ref]
         elif ordinal:
@@ -205,9 +220,9 @@ def collect_charge_evidence(
         elif len(selection) > _DAY_LIMIT:
             count = len(selection)
             shown_status = f"Показаны {_DAY_LIMIT} из {count} подтверждённых списаний."
-            bundle.facts.append(Fact(id=f"charge_shown_{day}", kind="status", label="Объём выборки списаний",
+            bundle.facts.append(Fact(id=f"charge_shown_{period_key}", kind="status", label="Объём выборки списаний",
                                      display_value=shown_status, source="profile", as_of=now,
-                                     subject_ref=f"charge_period.{day}"))
+                                     subject_ref=f"charge_period.{period_key}"))
             bundle.events.append(card(f"Платные списания{period}", [
                 {"label": "Подтверждено", "value": str(count)}, {"label": "Показано", "value": str(_DAY_LIMIT)},
             ]))
@@ -237,7 +252,7 @@ def collect_charge_evidence(
         if status:
             bundle.facts.append(Fact(id=f"charge_status_{suffix}", kind="status", label="Результат проверки списаний",
                                      display_value=status, source="profile", as_of=now,
-                                     subject_ref=ref or (f"charge_period.{day}" if day else f"charge_query.{suffix}")))
+                                     subject_ref=ref or (f"charge_period.{period_key}" if period_key else f"charge_query.{suffix}")))
         check = Check(label=f"Платные списания{period}", result=status or "Подтверждены операции по запросу.",
                       source="profile")
         if check not in bundle.checks:
@@ -245,6 +260,6 @@ def collect_charge_evidence(
 
         for index, charge in selection:
             if index not in shown:
-                _add_charge(bundle, charge, index, now)
+                _add_charge(bundle, charge, index, now, selectable=len(selection) > 1)
                 shown.add(index)
     return bundle

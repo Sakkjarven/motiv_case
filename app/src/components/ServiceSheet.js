@@ -15,12 +15,19 @@ export default function ServiceSheet({ button, onDone, onClose }) {
 
   useEffect(() => {
     const request = new AbortController();
+    setStep('loading');
+    setItem(null);
+    setQuery(null);
+    setCode('');
+    setError('');
     getProfile(request.signal)
       .then((p) => {
         if (request.signal.aborted) return;
         const it = (p.available_services || []).find((s) => Number(s.id) === Number(button.service_id));
         const operation = button.action === 'auto' ? (it?.is_active ? 'deactivate' : 'activate') : button.action;
-        const allowed = operation === 'deactivate' ? it?.can_deactivate : operation === 'activate' && it?.can_activate;
+        const allowed = operation === 'deactivate'
+          ? it?.is_active === true && it.can_deactivate === true
+          : operation === 'activate' && it?.is_active === false && it.can_activate === true;
         if (!allowed) {
           setError('Эта услуга не подключается и не отключается самостоятельно.');
         } else {

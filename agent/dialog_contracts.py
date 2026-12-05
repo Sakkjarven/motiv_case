@@ -40,6 +40,7 @@ class Slots(DialogModel):
     aspect: Aspect | None
     service_name: Mention | None
     step_result: Literal["helped", "not_helped", "accepted", "declined"] | None
+    charge_month: Annotated[str, Field(pattern=r"^(?:current|(?:20[0-9]{2}-)?(?:0[1-9]|1[0-2]))$")] | None = None
 
 
 class TopicRequest(DialogModel):

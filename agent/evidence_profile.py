@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import re
 from typing import Any
@@ -76,7 +76,7 @@ def _parse_date(value: Any) -> date | None:
     return None
 
 
-def _next_charge_date(profile: Mapping) -> date | None:
+def scheduled_charge_date(profile: Mapping) -> date | None:
     roaming_date = _parse_date(_object(profile.get("roaming")).get("charge_date"))
     plan_date = _parse_date(_plan(profile).get("nextChargeDate"))
     if roaming_date and plan_date and roaming_date != plan_date:
@@ -112,14 +112,19 @@ def _fee(result: EvidenceBundle, now: datetime, facts: BillingFacts) -> None:
     _check(result, "Абонплата", value)
 
 
-def _charge_date(result: EvidenceBundle, now: datetime, profile: Mapping) -> None:
-    scheduled = _next_charge_date(profile)
-    if scheduled is None:
+def _charge_date(result: EvidenceBundle, now: datetime, profile: Mapping, *, this_month: bool = False) -> None:
+    scheduled = scheduled_charge_date(profile)
+    local = now.astimezone(timezone(timedelta(hours=5)))
+    if scheduled is None or scheduled < local.date():
         result.missing.append("next_charge_date")
         return
     value = scheduled.strftime("%d.%m.%Y")
     _record(result, now, "next_charge_date", "date", "Следующее списание абонплаты", value, "tariff")
     _check(result, "Дата следующего списания абонплаты", value)
+    if this_month:
+        if (scheduled.year, scheduled.month) != (local.year, local.month):
+            _record(result, now, "no_charge_this_month", "status", "Списание в текущем месяце",
+                    "По профилю следующее списание запланировано на другой месяц.", "tariff")
 
 
 def _allowance(result: EvidenceBundle, now: datetime, fact_id: str, label: str,
@@ -147,7 +152,7 @@ def _route(request: TopicRequest) -> str | None:
     if topic in {"services", "roaming", "internet"} and intent in _ACTIONS:
         return "service"
     if topic == "roaming" or topic == "calls" and slots.destination:
-        return None
+        return "roaming_services" if slots.destination and slots.aspect else None
     if topic in {"other_motiv", "connection"} and intent == Intent.NUMBER_BLOCK:
         return "number_block"
     if topic == "tariff" and intent == Intent.CHANGE_TARIFF:
@@ -393,12 +398,21 @@ def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, f
         result.events.append(card("Проверка интернета", rows, buttons))
 
 
-def _service(result: EvidenceBundle, request: TopicRequest, facts: BillingFacts, now: datetime) -> None:
+def _service(result: EvidenceBundle, request: TopicRequest, profile: Mapping,
+             facts: BillingFacts, now: datetime) -> None:
     offers = [offer for offer in facts.offers if _safe_offer(offer)]
     action = _ACTIONS.get(request.intent)
     name = _display(request.slots.service_name, 80).strip("\"«»“”").casefold()
-    if re.fullmatch(r"(?:пакет(?: интернета)?\s+)?3\s*(?:гб|гигабайта?)", name):
+    data_package = name == "пакет интернета"
+    if re.fullmatch(r"(?:пакет(?: интернета)?\s+)?3\s*(?:гб|гигабайт\w*)", name):
         matches = [offer for offer in offers if offer.service_id == 1740]
+    elif data_package:
+        matches = [offer for offer in offers if not offer.is_active and offer.can_activate and (
+            offer.service_id == 1740 or re.search(r"\bпакет\s+интернета\b", offer.name, re.I)
+        )]
+        if not matches:
+            result.events.append(message("В доступном каталоге нет пакетов интернета, которые можно подключить."))
+            return
     else:
         matches = [offer for offer in offers if _display(offer.name, 100).casefold() == name]
 
@@ -421,29 +435,81 @@ def _service(result: EvidenceBundle, request: TopicRequest, facts: BillingFacts,
             result.next_step = NextStep(kind="offer_service", guidance="Изменение услуги нужно подтвердить вручную.")
         elif action:
             result.missing.append("service_action_unavailable")
-        result.events.append(card(_display(offer.name, 100), _rows(result.facts), buttons))
+            if action == "activate" and offer.is_active:
+                status = "Услуга уже подключена."
+            elif action == "deactivate" and not offer.is_active:
+                status = "Услуга уже отключена."
+            else:
+                status = "Для вашего номера это действие сейчас недоступно."
+            result.events.append(message(status))
+        rows = _rows(result.facts)
+        if action == "deactivate":
+            rows = [{"label": "Стоимость отключения", "value": "Бесплатно"}, *rows]
+        result.events.append(card(_display(offer.name, 100), rows, buttons))
     elif action:
         verb = "Подключить" if action == "activate" else "Отключить"
         buttons = [reply(_display(offer.name, 100), f"{verb} услугу «{_display(offer.name, 100)}»")
-                   for offer in offers if eligible(offer)][:8]
+                   for offer in (matches if data_package else offers) if eligible(offer)][:8]
         result.missing.append("service_choice")
         result.next_step = NextStep(kind="ask", guidance="Уточните, какую услугу нужно изменить.")
-        result.events.append(message("Выберите конкретную услугу.", buttons, outcome="needs_input"))
-    elif name or not offers:
+        result.events.append(message(
+            "Выберите конкретную услугу. Цена и условия будут показаны перед подтверждением." if buttons else
+            "Для вашего номера нет доступных услуг для этого действия.", buttons, outcome="needs_input",
+        ))
+    elif name:
         result.missing.append("service_details")
         result.next_step = NextStep(kind="ask", guidance="Уточните название услуги, чтобы проверить цену и условия.")
     else:
-        active = [offer for offer in offers if offer.is_active][:8]
+        active = [offer for offer in offers if offer.is_active]
         if not active:
-            _record(result, now, "managed_services", "status", "Подключённые управляемые услуги",
-                    "В доступном каталоге нет подключённых управляемых услуг.", "services")
+            catalog = profile.get("available_services")
+            status = ("Нет подтверждённых подключённых услуг в доступном каталоге." if isinstance(catalog, list) else
+                      "Каталог управляемых услуг сейчас недоступен.")
+            _record(result, now, "managed_services", "status", "Подключённые управляемые услуги", status, "services")
+            result.events.append(message(status))
         rows = []
         for offer in active:
             _service_facts(result, now, offer)
             rows.append({"label": _display(offer.name, 100),
                          "value": f"{format_money(offer.price_kopecks)}, {_display(offer.period, 80)}"})
         if rows:
-            result.events.append(card("Подключённые управляемые услуги", rows))
+            buttons = [reply(f"Отключить «{_display(offer.name, 100)}»",
+                             f"Отключить услугу «{_display(offer.name, 100)}»")
+                       for offer in active if offer.can_deactivate]
+            result.events.append(card("Подключённые управляемые услуги", rows, buttons))
+        observed = facts.active_service_ids if facts.active_service_ids is not None else facts.partial_active_service_ids
+        managed_ids = {offer.service_id for offer in active}
+        groups = _object(_object(profile.get("billing")).get("services"))
+        other_names = {}
+        for key in ("service", "ownTariffService"):
+            for entry in groups[key] if isinstance(groups.get(key), list) else ():
+                row = _object(entry)
+                service_id = row.get("id")
+                if type(service_id) is int and service_id in observed and service_id not in managed_ids:
+                    name = _display(row.get("fullName") or row.get("name"), 100)
+                    if name:
+                        other_names.setdefault(service_id, name)
+        if other_names:
+            result.events.append(card("Другие подключённые услуги", [
+                {"label": name, "value": "Подключена по профилю"} for name in other_names.values()
+            ]))
+
+
+def _roaming_services(result: EvidenceBundle, facts: BillingFacts, now: datetime) -> None:
+    offer = next((offer for offer in facts.offers if offer.service_id == 5 and _safe_offer(offer)), None)
+    if offer is None:
+        return
+    state = "Подключена" if offer.is_active else "Отключена"
+    _record(result, now, "roaming_service_state", "status", "Услуга «Роуминг»", state, "service_5")
+    _record(result, now, "service_5_price", "service_price", "Плата за саму услугу", format_money(offer.price_kopecks),
+            "service_5")
+    _record(result, now, "service_5_terms", "service_terms", "Условия услуги", _display(offer.conditions, 300),
+            "service_5")
+    buttons = []
+    if not offer.is_active and offer.can_activate:
+        buttons.append({"kind": "service", "label": "Подключить роуминг",
+                        "service_id": offer.service_id, "action": "activate"})
+    result.events.append(card("Роуминг на вашем номере", _rows(result.facts), buttons))
 
 
 def _payment(result: EvidenceBundle, request: TopicRequest, profile: Mapping, facts: BillingFacts, now: datetime) -> None:
@@ -523,14 +589,16 @@ def collect_profile_evidence(request: TopicRequest, context: TurnContext, *,
     elif route == "connection":
         _connection(result, request, profile, facts, now)
     elif route == "service":
-        _service(result, request, facts, now)
+        _service(result, request, profile, facts, now)
+    elif route == "roaming_services":
+        _roaming_services(result, facts, now)
     elif route == "payment":
         _payment(result, request, profile, facts, now)
     else:
         if route == "balance":
             _balance(result, now, facts)
         elif route == "charge_date":
-            _charge_date(result, now, profile)
+            _charge_date(result, now, profile, this_month=request.slots.charge_month == "current")
         elif route == "tariff":
             name = _display(_plan(profile).get("name") or _plan(profile).get("fullName"), 100)
             if name:

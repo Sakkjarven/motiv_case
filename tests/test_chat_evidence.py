@@ -96,14 +96,14 @@ async def test_pending_network_symptom_checks_calls_without_an_internet_diagnosi
 
 
 @pytest.mark.asyncio
-async def test_roaming_calls_followup_uses_focus_without_reading_the_profile():
+async def test_roaming_calls_followup_uses_focus_and_reads_service_availability():
     stand = Stand()
     context = TurnContext(focus=Focus(id="trip", topic="roaming", slots=request("roaming", destination="Турция").slots))
     result = await collect_evidence(
         turn(request("calls", refers_to="trip", aspect="calls", needs_articles=True), act="followup"),
         context, stand=stand, now=NOW,
     )
-    assert stand.profile_reads == 0
+    assert stand.profile_reads == 1
     assert [(query.topic, query.destination, query.aspect) for query in stand.kb_queries] == [
         ("roaming", "Турция", "calls"),
     ]

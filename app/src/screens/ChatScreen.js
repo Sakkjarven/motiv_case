@@ -39,6 +39,9 @@ function renderInline(text, keyBase, allowLinks) {
   return nodes;
 }
 const formatText = (t, allowLinks) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i, allowLinks)}</p>);
+const displayUserText = (text) => String(text || '').replace(
+  /^Разобрать списание charge\.[a-p]{24}$/i, 'Разобрать выбранное списание',
+);
 
 function knownButtons(value) {
   return (Array.isArray(value) ? value : []).filter((button) => {
@@ -501,7 +504,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
                       <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
                     ))}
                   </div>
-                ) : formatText(m.text, !isUser)}
+                ) : formatText(isUser ? displayUserText(m.text) : m.text, !isUser)}
                 {m.buttons && m.buttons.length > 0 && (
                   <div className="msg-actions-row">
                     {m.buttons.map((b, i) => (

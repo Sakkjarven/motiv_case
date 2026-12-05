@@ -31,7 +31,7 @@ _RESULT_TOPICS = {"apn_result": {"internet"}, "airplane_mode_result": {"calls", 
 
 
 def _charge_subjects(request: TopicRequest, context: TurnContext) -> set[str]:
-    if not request.refers_to or request.slots.day or request.slots.charge_ordinal:
+    if not request.refers_to or request.slots.day or request.slots.charge_ordinal or request.slots.charge_month:
         return set()
     if request.topic != "charges" and request.topic not in _GENERIC_TOPICS:
         return set()
@@ -59,6 +59,8 @@ def _resolve_request(request: TopicRequest, context: TurnContext, act: str) -> T
             and any(fact.kind == "charge_amount" for fact in context.fact_refs)
             and any(fact.id == "internet_diagnosis" for fact in context.fact_refs)):
         return None
+    if request.refers_to and request.refers_to.startswith("charge.") and topic == "charges":
+        return request
     if request.refers_to and request.refers_to.startswith("charge."):
         request = request.model_copy(update={"refers_to": None})
 
@@ -91,9 +93,10 @@ def _resolve_request(request: TopicRequest, context: TurnContext, act: str) -> T
             if getattr(slots, field) is None:
                 setattr(slots, field, getattr(focus.slots, field))
         if topic == "charges" and (request.intent != Intent.CHARGE_DATE or request.refers_to == focus.id):
-            if slots.day is None and slots.charge_ordinal is None:
+            if slots.day is None and slots.charge_ordinal is None and slots.charge_month is None:
                 slots.day = focus.slots.day
                 slots.charge_ordinal = focus.slots.charge_ordinal
+                slots.charge_month = focus.slots.charge_month
             elif slots.day is None and request.refers_to == focus.id and act == "followup":
                 slots.day = focus.slots.day
 

@@ -4,7 +4,9 @@ import logging
 import os
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from importlib import import_module
 from typing import Literal
 
 import httpx
@@ -25,11 +27,18 @@ if __package__:
     from .stand_reads import KnowledgeTopic, _validate_base_url
     from .chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from .domain.billing import extract_billing, format_money
-    from .dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from .dialog_contracts import ContextMessage, SaveTurn, Slots, TopicRequest, TurnContext, TurnInput, Understanding
     from .dialog_turn import (
         DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
     )
     from .model_client import complete
+    from .evidence_knowledge import collect_knowledge
+    from .evidence_profile import collect_profile_evidence, scheduled_charge_date
+    from .stand_reads import canonical_kb_country, kb_countries_in
+    from .support_queries import (
+        CALL_PRICE, CHARGE_REF, REFUND, REFUND_EXPLANATION, SERVICE_ACTION, SERVICE_LIST, TRANSFER, TRAVEL, TRAVEL_PLAN,
+        charge_month, normalized, service_name,
+    )
 else:
     import conversations
     import session_routes
@@ -43,11 +52,18 @@ else:
     from stand_reads import KnowledgeTopic, _validate_base_url
     from chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from domain.billing import extract_billing, format_money
-    from dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from dialog_contracts import ContextMessage, SaveTurn, Slots, TopicRequest, TurnContext, TurnInput, Understanding
     from dialog_turn import (
         DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
     )
     from model_client import complete
+    from evidence_knowledge import collect_knowledge
+    from evidence_profile import collect_profile_evidence, scheduled_charge_date
+    from stand_reads import canonical_kb_country, kb_countries_in
+    from support_queries import (
+        CALL_PRICE, CHARGE_REF, REFUND, REFUND_EXPLANATION, SERVICE_ACTION, SERVICE_LIST, TRANSFER, TRAVEL, TRAVEL_PLAN,
+        charge_month, normalized, service_name,
+    )
 
 
 STAND_URL = os.getenv("STAND_URL") or "http://localhost:8080"
@@ -148,7 +164,7 @@ def _decimal(value: object) -> Decimal | None:
     return Decimal(raw.replace(",", "."))
 
 
-def _profile_rows(profile: dict, intents: tuple[Intent, ...]) -> list[dict]:
+def _profile_rows(profile: dict, intents: tuple[Intent, ...], *, this_month: bool = False) -> list[dict]:
     billing = _object(profile.get("billing"))
     tariff = _object(_object(billing.get("tariff")).get("tariffPlan"))
     rows = []
@@ -167,9 +183,13 @@ def _profile_rows(profile: dict, intents: tuple[Intent, ...]) -> list[dict]:
                 if total is not None:
                     rows.append({"label": "Баланс", "value": format_money(total)})
     if Intent.CHARGE_DATE in intents:
-        date = _object(profile.get("roaming")).get("charge_date") or tariff.get("nextChargeDate")
-        if isinstance(date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}", date):
-            rows.append({"label": "Следующее списание", "value": date})
+        scheduled = scheduled_charge_date(profile)
+        local = datetime.now(timezone(timedelta(hours=5)))
+        if scheduled and scheduled < local.date():
+            scheduled = None
+        rows.append({"label": "Следующее списание", "value": scheduled.strftime("%d.%m.%Y") if scheduled else "Нет данных"})
+        if scheduled and this_month and (scheduled.year, scheduled.month) != (local.year, local.month):
+            rows.append({"label": "В текущем месяце", "value": "Следующее списание запланировано на другой месяц"})
     if Intent.PACKAGE_LIMIT in intents:
         packs = billing.get("resourcePack")
         if isinstance(packs, list):
@@ -211,6 +231,45 @@ def _connection_facts(profile: dict) -> str:
     return "Проверил данные номера: " + "; ".join(parts) + "."
 
 
+def _subscriber_request(topic, intent=None, **slots) -> TopicRequest:
+    return TopicRequest(topic=topic, intent=intent, refers_to=None, needs_articles=topic == "roaming",
+                        slots=Slots(**(dict.fromkeys(Slots.model_fields) | slots)))
+
+
+def _legacy_trip(text: str, history: list[HistoryItem]) -> TopicRequest | None:
+    if SERVICE_ACTION.search(text):
+        return None
+    country = canonical_kb_country(text.rstrip("?!.,"))
+    countries = kb_countries_in(text)
+    has_trip = bool(TRAVEL_PLAN.search(text) or (TRAVEL.search(text) and countries))
+    if has_trip:
+        country = next(iter(countries)) if len(countries) == 1 else None
+    aspect = (
+        "calls" if CALL_PRICE.search(text) else "internet" if re.search(r"\bинтернет\w*\b", text)
+        else "sms" if re.search(r"\b(?:sms|смс)\b", text) else None
+    )
+    def about_rates(line: str) -> bool:
+        return bool(
+            re.fullmatch(r"(?:[аи]\s+)?(?:интернет|звонки|sms|смс)[?!.,]*", line)
+            or re.search(r"\b(?:сто\w*|цен\w*)\b", line) and not re.search(r"\b(?:мой|свой)\s+тариф", line)
+        )
+
+    if not country and not has_trip and aspect and about_rates(text):
+        for item in reversed(history):
+            if item.role != "user":
+                continue
+            previous = normalized(item.content)
+            country = canonical_kb_country(previous.rstrip("?!.,"))
+            if not country and TRAVEL.search(previous):
+                countries = kb_countries_in(previous)
+                country = next(iter(countries)) if len(countries) == 1 else None
+            if country or not about_rates(previous):
+                break
+    if not country and not has_trip:
+        return None
+    return _subscriber_request("roaming", Intent.ROAMING, destination=country, aspect=aspect)
+
+
 async def handle(msg: ChatIn, bearer: str):
     text = _input_text(msg)
     if asks_for_external_subscriber(text):
@@ -236,14 +295,11 @@ async def handle(msg: ChatIn, bearer: str):
         text, re.I,
     ))
     operator_requested = bool(re.search(
-        r"соедините.*оператор|нужен оператор"
+        r"соедините.*оператор|передайте.*оператор|нужен оператор"
         r"|^\s*(?:оператор|специалист)[\s!?.]*$",
         text, re.I,
-    ))
-    handoff_requested = apn_failed or operator_requested or bool(re.search(
-        r"верн\w*.*(?:деньг|плат[её]ж)|перенести номер", text, re.I,
-    ))
-    if handoff_requested:
+    )) and not re.search(r"\bне\s+(?:надо|нужно|передава\w*|соединя\w*)\b", text, re.I)
+    if operator_requested:
         yield {"type": "status", "label": "Подготавливаю данные для оператора"}
         async with open_stand_reads(STAND_URL, bearer) as stand:
             profile = await stand.read_profile()
@@ -277,15 +333,18 @@ async def handle(msg: ChatIn, bearer: str):
     if re.fullmatch(r"\s*(?:интернет|инет)\s*[?!.]*", text, re.I):
         yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?", outcome="needs_input")
         return
+    clean = normalized(text)
+    trip = _legacy_trip(clean, msg.history)
+    recent_user = next((item.content for item in reversed(msg.history) if item.role == "user"), "")
     price_followup = re.fullmatch(
         r"\s*(?:а\s+|и\s+)?(?:сколько\s+(?:(?:он|она|оно|это)\s+)?сто\w*|"
         r"(?:какая|сколько)\s+(?:его|её|ее|у него|у неё|у нее)\s+(?:цена|стоимость|абонплата))\s*[?!.]*",
         text, re.I,
     )
-    if price_followup:
-        recent_user = next((item.content for item in reversed(msg.history) if item.role == "user"), "")
-        recent_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
-        if re.search(r"\bтариф\w*", recent_user, re.I) and re.search(r"(?:^|\n)Тариф:", recent_assistant):
+    if price_followup and trip is None:
+        earlier_topic = next((item.content for item in reversed(msg.history)
+                              if item.role == "user" and not re.fullmatch(price_followup.re, item.content)), "")
+        if re.search(r"\bтариф\w*", earlier_topic, re.I):
             async with open_stand_reads(STAND_URL, bearer) as stand:
                 profile = await stand.read_profile()
             rows = _profile_rows(profile, (Intent.TARIFF_INFO,))
@@ -299,6 +358,10 @@ async def handle(msg: ChatIn, bearer: str):
                      "Остатки ГБ, минут и SMS": "Сколько осталось ГБ, минут и SMS",
                      "Добавить интернет": "Подключить пакет интернета",
                      "Управление роумингом": "Подключить услугу Роуминг"}.get(text, text)
+    if CHARGE_REF.fullmatch(normalized(recent_user)) and re.fullmatch(
+        r"(?:(?:а|и)\s+)?(?:за что|когда|почему|сколько)[?!.,]*", clean,
+    ):
+        classify_text = recent_user
     connection_detail = connection_question and bool(re.fullmatch(
         r"\s*(?:(?:со\s+)?вчера|сегодня|с\s+утра|(?:только\s+)?(?:входящие|исходящие)"
         r"(?:\s+звонки)?)[\s!?.]*",
@@ -308,7 +371,9 @@ async def handle(msg: ChatIn, bearer: str):
         result = Classification(Scope.MOTIV, (Intent.NO_CONNECTION,))
     else:
         result = await classifier.classify(classify_text, [item.model_dump() for item in msg.history], msg.topic)
-    if result.scope is Scope.OFF_TOPIC:
+    refund, transfer = REFUND.search(clean), TRANSFER.search(clean)
+    service_list = bool(SERVICE_LIST.search(clean))
+    if result.scope is Scope.OFF_TOPIC and not (trip or refund or transfer or service_list):
         yield {"type": "message", "text": BOUNDARY_TEXT, "outcome": "off_topic"}
         return
 
@@ -321,52 +386,48 @@ async def handle(msg: ChatIn, bearer: str):
                       "или обратитесь к оператору за подбором.", [operator_button()], outcome="needs_input")
         return
 
-    plan = plan_reads(result, text)
-    direct_service = len(result.intents) == 1 and result.intents[0] in {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}
-    list_services = bool(re.search(r"мои.*услуги|проверить платные подписки", text, re.I))
-    topup_requested = bool(re.fullmatch(r"пополнить(?: баланс)?", text.strip(), re.I))
-    if (direct_service or list_services or topup_requested) and result.scope is not Scope.OFF_TOPIC:
-        async with open_stand_reads(STAND_URL, bearer) as stand:
-            profile = await stand.read_profile()
-        facts = extract_billing(profile)
-        if topup_requested:
-            yield message("Выберите сумму пополнения. Оплату вы подтвердите на следующем шаге.",
-                          [{"kind": "topup", "label": "Выбрать сумму"}])
-            return
-        if list_services:
-            active = [o for o in facts.offers if o.is_active]
-            yield card("Подключённые управляемые услуги", [{"label": o.name,
-                        "value": f"{format_money(o.price_kopecks)}, {o.period}"} for o in active])
-            yield message("Показаны услуги из доступного каталога. Для отключения выберите услугу.", [
-                {"kind": "reply", "label": "Отключить «" + o.name + "»", "text": "Отключить услугу «" + o.name + "»"}
-                for o in active if o.can_deactivate])
-            return
-        deactivate = result.intents[0] == Intent.DEACTIVATE_SERVICE
-        candidates = [o for o in facts.offers if
-                      (o.is_active and o.can_deactivate if deactivate else not o.is_active and o.can_activate)]
-        exact = [o for o in candidates if o.name.casefold() in text.casefold()]
-        if not exact and not deactivate and re.search(r"(?:3\s*гб|гиг|интернет)", text, re.I):
-            exact = [o for o in candidates if o.service_id == 1740]
-        if len(exact) != 1:
-            yield message("Выберите конкретную услугу. Цена и условия будут показаны перед подтверждением.", [
-                {"kind": "reply", "label": o.name, "text": ("Отключить" if deactivate else "Подключить") + " услугу «" + o.name + "»"}
-                for o in candidates[:8]], outcome="needs_input")
-            return
-        offer = exact[0]
-        yield card(offer.name, [{"label": "Стоимость", "value": "Отключение бесплатно" if deactivate else format_money(offer.price_kopecks)},
-                               {"label": "Условия", "value": offer.conditions}],
-                   [{"kind": "service", "label": "Отключить" if deactivate else "Подключить",
-                     "service_id": offer.service_id, "action": "deactivate" if deactivate else "activate"}])
+    sent = False
+    if refund or transfer or apn_failed or re.search(r"\b(?:apn|точк\w* доступа)\b.*\bне помогл\w*\b", clean):
+        explanation = REFUND_EXPLANATION if refund else (
+            "Перенос номера проверяет оператор. Передать обращение?" if transfer else
+            "Проверка настроек APN не помогла. Передать обращение оператору?"
+        )
+        yield message(explanation, [operator_button()], outcome="needs_input")
+        sent = True
+    if re.fullmatch(r"пополнить(?: баланс)?", clean):
+        yield message("Выберите сумму пополнения. Оплату вы подтвердите на следующем шаге.",
+                      [{"kind": "topup", "label": "Выбрать сумму"}])
         return
-    if not plan.profile and not plan.knowledge:
+    plan = plan_reads(result, text)
+    service = next((intent for intent in result.intents if intent in {
+        Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE,
+    }), None) if SERVICE_ACTION.search(normalized(classify_text)) else None
+    trip_details = bool(trip and trip.slots.destination and trip.slots.aspect)
+    if trip and not trip_details:
+        yield message("В какую страну вы едете?" if not trip.slots.destination else
+                      "Что хотите узнать о роуминге: о звонках, интернете или SMS?", outcome="needs_input")
+        sent = True
+    knowledge = tuple(topic for topic in plan.knowledge
+                      if topic != KnowledgeTopic.ROAMING or not (trip or service))
+    needs_profile = plan.profile or service or service_list or trip_details
+    if not needs_profile and not knowledge:
+        if sent:
+            return
         yield {"type": "message", "text": CLARIFY, "outcome": "needs_input"}
         return
 
-    sent = False
     async with open_stand_reads(STAND_URL, bearer) as stand:
-        if plan.profile:
+        now = datetime.now(timezone.utc)
+        if needs_profile:
             yield {"type": "status", "label": "Проверяю данные текущего номера"}
             profile = await stand.read_profile()
+            if service or service_list:
+                # The text provides the requested operation. The profile supplies the product, price and eligibility.
+                request = _subscriber_request("services", service, service_name=service_name(normalized(classify_text))
+                                              if service else None)
+                for event in collect_profile_evidence(request, TurnContext(), profile=profile, now=now).events:
+                    yield event
+                    sent = True
             internet = bool({Intent.INTERNET_DOWN, Intent.SLOW_INTERNET}.intersection(result.intents))
             if internet:
                 from_events, diagnosis = internet_events(profile, slow=Intent.SLOW_INTERNET in result.intents)
@@ -376,7 +437,7 @@ async def handle(msg: ChatIn, bearer: str):
                 if diagnosis.cause == 8 and Intent.SLOW_INTERNET not in result.intents and KnowledgeTopic.APN not in plan.knowledge:
                     yield message(_kb_answer(await stand.search_kb(KnowledgeTopic.APN), KnowledgeTopic.APN))
             if Intent.DISPUTE_CHARGE in result.intents:
-                for event in charge_events(profile, text):
+                for event in charge_events(profile, classify_text):
                     yield event
                 sent = True
             if Intent.PAYMENT_MISSING in result.intents:
@@ -396,14 +457,30 @@ async def handle(msg: ChatIn, bearer: str):
                     answer += " " + CONNECTION_QUESTION
                 yield message(answer, buttons, outcome="needs_input")
                 sent = True
-            rows = _profile_rows(profile, result.intents)
+            rows = _profile_rows(profile, result.intents, this_month=charge_month(clean) == "current")
             if rows:
                 yield {"type": "card", "title": "Данные по вашему номеру", "rows": rows}
                 sent = True
-        for topic in plan.knowledge:
+        if trip_details:
+            yield {"type": "status", "label": "Проверяю условия роуминга"}
+            trip_understanding = Understanding(scope="motiv", act="new_request", requests=[trip])
+            roaming = await collect_knowledge(trip_understanding, TurnContext(), stand=stand, now=now)
+            if roaming.facts:
+                yield card(f"Роуминг — {trip.slots.destination}", [
+                    {"label": fact.label, "value": fact.display_value} for fact in roaming.facts
+                ])
+            else:
+                subject = {"calls": "звонков", "internet": "интернета", "sms": "SMS"}[trip.slots.aspect]
+                yield message(f"Не удалось подтвердить стоимость {subject} для страны {trip.slots.destination}. "
+                              "Условия услуги на вашем номере можно проверить отдельно.")
+            for event in collect_profile_evidence(trip, TurnContext(), profile=profile, now=now).events:
+                yield event
+            sent = True
+        for topic in knowledge:
             yield {"type": "status", "label": "Ищу инструкцию в базе знаний"}
             articles = await stand.search_kb(topic)
-            yield message(_kb_answer(articles, topic))
+            yield message("Укажите страну, чтобы проверить условия роуминга." if topic == KnowledgeTopic.ROAMING
+                          else _kb_answer(articles, topic))
             sent = True
     if not sent:
         yield message("Не удалось подтвердить ответ по доступным данным. Уточните вопрос.", [operator_button()], outcome="needs_input")
@@ -424,11 +501,16 @@ def _answer_text(event: dict) -> str:
 
 def _production_dialog_ports() -> DialogPorts:
     if __package__:
-        from .answer_composer import compose_answer
         from .chat_evidence import collect_evidence
     else:
-        from answer_composer import compose_answer
         from chat_evidence import collect_evidence
+    composer_module = f"{__package__}.answer_composer" if __package__ else "answer_composer"
+    try:
+        compose_answer = import_module(composer_module).compose_answer
+    except ModuleNotFoundError as exc:
+        if exc.name != composer_module:
+            raise
+        compose_answer = None
     return DialogPorts(model=complete, collect_evidence=collect_evidence, compose_answer=compose_answer)
 
 
