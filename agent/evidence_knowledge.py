@@ -9,6 +9,7 @@ import re
 import httpx
 
 if __package__:
+    from .chat_scenarios import WHITELIST_URL, card
     from .contracts import StandError
     from .dialog_contracts import (
         ArticleExcerpt, Aspect, Check, EvidenceBundle, EvidenceReadPort, Fact,
@@ -19,6 +20,7 @@ if __package__:
     from .redaction import sanitize_replika
     from .stand_reads import StandProtocolError, canonical_kb_country, kb_countries_in
 else:
+    from chat_scenarios import WHITELIST_URL, card
     from contracts import StandError
     from dialog_contracts import (
         ArticleExcerpt, Aspect, Check, EvidenceBundle, EvidenceReadPort, Fact,
@@ -49,7 +51,7 @@ _ROAMING = re.compile(r"\b(?:роуминг\w*|roaming)\b", re.I)
 _RAW_MARKUP = re.compile(r"<(?P<tag>script|style)\b[^>]*>.*?</(?P=tag)\s*>|<!--.*?-->", re.I | re.S)
 _HTML_TAG = re.compile(r"<[^<>]*>")
 _LINK = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.I)
-_DOMAIN = re.compile(r"(?<![\w.-])(?:[\w-]+\.)+(?:[a-z]{2,24}|рф)(?:/\S*)?(?![\w.-])", re.I)
+_DOMAIN = re.compile(r"(?<![\w.-])(?:[\w-]+\.)+(?:[a-z]{2,24}|рф)(?:/\S*)?(?![\w-]|\.\w)", re.I)
 _MARKUP = str.maketrans("", "", "<>[]{}*_`")
 _DIRECTIVE = re.compile(
     r"\b(?:абоненту|рекомендовать|проинформировать|предупредить|уточнить у|сообщить клиенту|"
@@ -74,6 +76,18 @@ _RATE_UNCERTAINTY = re.compile(
 _UNSCOPED_PRICE = re.compile(r"\b(?:бесплат\w*|без\s+(?:оплаты|доплат\w*|списани\w*))\b", re.I)
 _DIRECTION = {"входящ": "Входящие звонки", "исходящ": "Исходящие звонки"}
 _REFERENCE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}", re.I | re.ASCII)
+_HELP_TOPICS = {
+    "apn": re.compile(r"\bapn\b|\bточк\w* доступа\b|\binet\.ycc\.ru\b", re.I),
+    "tethering": re.compile(r"\bразда\w*\s+(?:мобильного\s+)?интернет\w*|\bрежим\w* модема\b", re.I),
+    "white_list": re.compile(r"\bбел\w* спис\w*|\b(?:рутуб\w*|rutube)\b", re.I),
+}
+_SETTING_INSTRUCTION = re.compile(
+    r"\b(?:откройте|выберите|укажите|введите|перейдите|включите|отключите|проверьте)\b", re.I,
+)
+_RUTUBE_MEMBERSHIP = re.compile(
+    r"(?:^|\.\s+)(?:rutube|рутуб)\s+(?P<negative>не\s+)?(?:входит|включ[её]н)\s+"
+    r"в\s+белый\s+список(?:\s+мотив)?(?=[.!?]|$)", re.I,
+)
 
 
 def resolve_knowledge_context(interpretation: Understanding, context: TurnContext) -> Understanding:
@@ -122,6 +136,11 @@ def _query(request: TopicRequest) -> KnowledgeQuery | None:
         return None
     if topic == "roaming":
         return KnowledgeQuery(topic="roaming", destination=canonical_kb_country(slots.destination), aspect=slots.aspect)
+    if slots.cooldown_check:
+        return None
+    if slots.device_topic in _HELP_TOPICS:
+        resource = slots.resource if slots.device_topic == "white_list" else None
+        return KnowledgeQuery(topic=slots.device_topic, aspect="internet", resource=resource)
     device = _DEVICE_TOPICS.get((slots.service_name or "").strip().casefold())
     if topic == "device" or (topic == "internet" and (
         request.intent == Intent.DEVICE_SETTINGS or (request.needs_articles and slots.symptom is None and device)
@@ -214,6 +233,13 @@ def _article(raw: Mapping, query: KnowledgeQuery) -> tuple[ArticleExcerpt | None
         sentence = _safe_text(text)
         if not sentence:
             continue
+        topic_terms = _HELP_TOPICS.get(query.topic)
+        if topic_terms and not topic_terms.search(sentence):
+            continue
+        if query.topic in {"apn", "tethering"} and not (
+            _SETTING_INSTRUCTION.search(sentence) or query.topic == "apn" and "inet.ycc.ru" in sentence.casefold()
+        ):
+            continue
         if query.topic == "roaming":
             mentioned = kb_countries_in(sentence)
             if mentioned and mentioned != {query.destination}:
@@ -248,6 +274,32 @@ def _article(raw: Mapping, query: KnowledgeQuery) -> tuple[ArticleExcerpt | None
     ), rates
 
 
+def _white_list_answer(bundle: EvidenceBundle, query: KnowledgeQuery, articles: list[ArticleExcerpt], now: datetime) -> None:
+    if query.resource == "rutube":
+        memberships = {not bool(match["negative"]): article.article_id for article in articles
+                       for match in _RUTUBE_MEMBERSHIP.finditer(article.excerpt)}
+        if len(memberships) == 1:
+            available, subject = next(iter(memberships.items()))
+            bundle.facts.append(Fact(
+                id="rutube_availability", kind="status", label="RuTube в белом списке",
+                display_value="Входит в список по данным справки" if available else "Не входит в список по данным справки",
+                source="kb", as_of=now, subject_ref=subject,
+            ))
+        else:
+            bundle.missing.append("rutube_availability")
+            bundle.next_step = bundle.next_step or NextStep(
+                kind="advise", guidance="Доступность RuTube не удалось подтвердить. Проверьте официальный список МОТИВ.",
+            )
+    else:
+        bundle.missing.append("regional_restriction_end")
+        bundle.next_step = bundle.next_step or NextStep(
+            kind="advise", guidance="Подтверждённого срока снятия ограничения в доступной справке нет.",
+        )
+    bundle.events.append(card("Доступные ресурсы МОТИВ", [], [
+        {"kind": "link", "label": "Список доступных ресурсов", "url": WHITELIST_URL},
+    ]))
+
+
 async def collect_knowledge(
     interpretation: Understanding, context: TurnContext, *, stand: EvidenceReadPort,
     now: datetime, include_apn: bool = False,
@@ -259,7 +311,7 @@ async def collect_knowledge(
     queries = [query for request in interpretation.requests if (query := _query(request)) is not None]
     if include_apn and not any(query.topic == "apn" for query in queries):
         queries.append(KnowledgeQuery(topic="apn", aspect="internet"))
-    unique = {(query.topic, query.destination, query.aspect): query for query in queries}
+    unique = {(query.topic, query.destination, query.aspect, query.resource): query for query in queries}
     for query in list(unique.values())[:2]:
         if query.topic == "roaming":
             if query.destination is None:
@@ -287,6 +339,7 @@ async def collect_knowledge(
 
         article_indices = {article.article_id: index for index, article in enumerate(bundle.articles)}
         rates_by_label = defaultdict(dict)
+        scoped_articles = []
         found = False
         for row in rows[:query.limit]:
             if not isinstance(row, Mapping):
@@ -294,6 +347,7 @@ async def collect_knowledge(
             article, rates = _article(row, query)
             if article is None:
                 continue
+            scoped_articles.append(article)
             found = True
             index = article_indices.get(article.article_id)
             if index is None:
@@ -318,6 +372,12 @@ async def collect_knowledge(
             ))
             if not found:
                 bundle.missing.append("kb_article")
+        if query.topic == "white_list":
+            _white_list_answer(bundle, query, scoped_articles, now)
+        elif query.topic in {"apn", "tethering"} and not found and bundle.next_step is None:
+            bundle.next_step = NextStep(kind="advise", guidance="Подтверждённая инструкция по этой настройке сейчас недоступна.")
+        if query.topic in {"apn", "tethering"} and not found:
+            bundle.missing.append(f"kb_{query.topic}_instruction")
         if not asks_call_price:
             continue
         usable_rates = [(label, *next(iter(rates.items()))) for label, rates in rates_by_label.items() if len(rates) == 1]

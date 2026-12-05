@@ -10,6 +10,9 @@ else:
     from domain.internet import InternetCause as C, diagnose_internet
 
 
+WHITELIST_URL = "https://whitelist.motivtelecom.ru/"
+
+
 def message(text, buttons=None, *, outcome=None):
     return {"type": "message", "text": text, **({"buttons": buttons} if buttons else {}),
             **({"outcome": outcome} if outcome else {})}
@@ -45,7 +48,7 @@ def internet_events(profile, *, slow=False):
         if slow:
             explanation += " Измерить скорость соединения не удалось. Какие сайты открываются медленно?"
         return [message(explanation, [{"kind": "link", "label": "Список доступных ресурсов",
-                                       "url": "https://whitelist.motivtelecom.ru/"}],
+                                       "url": WHITELIST_URL}],
                         outcome="needs_input" if slow else None)], diagnosis
     if diagnosis.cause == C.SIM_COOLDOWN:
         return [message("На SIM действует период охлаждения. Пройдите проверку по ссылке из SMS от МОТИВ.")], diagnosis
