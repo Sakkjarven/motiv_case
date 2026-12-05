@@ -469,7 +469,7 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
                  {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                 timeout=timeout, temperature=0, max_tokens=850,
             )
-    except (TimeoutError, ModelError):
+    except (OSError, RuntimeError):
         return _inherit(turn, local)
     try:
         proposed = _validate_model(completion.text, turn)
@@ -590,6 +590,13 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
     return ServerStep(next_step, pending_kind)
 
 
+def _new_context_id() -> str:
+    # Separate the hex groups so history sanitization never reads a run
+    # of digits in an opaque dialog reference as a phone number.
+    token = secrets.token_hex(8)
+    return f"dlg_{token[:8]}_{token[8:]}"
+
+
 def _next_context(
     turn: TurnInput, understood: Understanding, evidence: EvidenceBundle, step: ServerStep | None,
 ) -> TurnContext:
@@ -601,7 +608,7 @@ def _next_context(
     topics = list(dict.fromkeys(item.topic for item in understood.requests))
     if len(topics) > 1:
         focus, checks, refs = None, [], []
-        pending = Pending(id=secrets.token_hex(8), kind="topic", question=_which_question(topics))
+        pending = Pending(id=_new_context_id(), kind="topic", question=_which_question(topics))
     elif topics:
         request = understood.requests[0]
         different_subject = focus and any(
@@ -613,8 +620,10 @@ def _next_context(
             focus, refs = None, []
             if not continued_apn:
                 checks = []
-        charge_ref = request.refers_to if request.topic == "charges" and request.refers_to and request.refers_to.startswith("charge.") else None
-        focus = Focus(id=charge_ref or (focus.id if focus else secrets.token_hex(8)), topic=request.topic,
+        charge_ref = request.refers_to if (
+            request.topic == "charges" and request.refers_to and request.refers_to.startswith("charge.")
+        ) else None
+        focus = Focus(id=charge_ref or (focus.id if focus else _new_context_id()), topic=request.topic,
                       slots=request.slots.model_copy(update={"step_result": None}))
 
     checks = [*checks, *evidence.checks]
@@ -630,7 +639,7 @@ def _next_context(
             "apn_result": "Помогла ли проверка настроек APN?",
             "airplane_mode_result": "Появилась ли сеть после авиарежима?",
         }.get(step.pending_kind, step.detail.guidance)
-        pending = Pending(id=secrets.token_hex(8), kind=step.pending_kind, question=question)
+        pending = Pending(id=_new_context_id(), kind=step.pending_kind, question=question)
     if not topics and step is None and understood.act == "social" and current.pending and current.pending.kind in {
         "symptom", "destination", "apn_result", "airplane_mode_result", "topic",
     }:
@@ -771,7 +780,13 @@ async def run_turn(
     deadline = time.monotonic() + 10.0
     understood = await understand(turn, model=ports.model, deadline=deadline)
     handoff = _authorized_operator(turn, trusted_context=trusted_context) and understood.scope == "motiv"
-    for_evidence = [item for item in understood.requests if not item.slots.step_result]
+    for_evidence = [
+        item for item in understood.requests
+        if not item.slots.step_result and not (
+            item.topic in {"connection", "calls"} and item.intent == Intent.NO_CONNECTION
+            and item.slots.symptom is None
+        )
+    ]
     evidence = EvidenceBundle()
     if for_evidence or handoff and not authenticated_session:
         async with open_reads() as stand:
@@ -799,7 +814,10 @@ async def run_turn(
         return DialogResult(events, context, "handoff")
     if understood.scope == "off_topic":
         outcome = "off_topic"
-    elif step and step.detail.kind in {"ask", "offer_operator"}:
+    elif step and (
+        step.detail.kind in {"ask", "offer_operator"}
+        or step.pending_kind in {"apn_result", "airplane_mode_result"}
+    ):
         outcome = "needs_input"
     else:
         outcome = "answered"
