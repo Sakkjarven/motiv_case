@@ -62,6 +62,16 @@ CREATE TABLE IF NOT EXISTS response_feedback (
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
+
+-- Additive migration: existing conversations/messages/feedback are preserved.
+-- A missing row means version 1, revision 0, with empty structured state.
+CREATE TABLE IF NOT EXISTS conversation_states (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    version         INTEGER NOT NULL CHECK (version = 1),
+    revision        INTEGER NOT NULL CHECK (revision >= 1),
+    payload         TEXT NOT NULL,
+    updated_at      REAL NOT NULL
+);
 """
 
 
