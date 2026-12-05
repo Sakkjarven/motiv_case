@@ -28,7 +28,6 @@ export default function App() {
   const [menu, setMenu] = useState(false);
   const [topUp, setTopUp] = useState(false);
   const [chatStarted, setChatStarted] = useState(false);
-  const [assistantBusy, setAssistantBusy] = useState(false);
   const [companionHidden, setCompanionHidden] = useState(false);
   const profileRequest = useRef(null);
 
@@ -158,13 +157,12 @@ export default function App() {
             <div className="chat-page" hidden={screen !== 'chat'}>
               <ChatScreen active={screen === 'chat'} seed={seed}
                 onConsumeSeed={consumeSeed} onBack={() => window.history.back()} onProfileChanged={loadProfile}
-                onSessionExpired={clearAccount} onBusyChange={setAssistantBusy} />
+                onSessionExpired={clearAccount} />
             </div>
           )}
           {authed && screen !== 'chat' && <TabBar active={screen} onNavigate={setScreen} />}
           {authed && !menu && !topUp && (
-            <MotivCompanion inChat={screen === 'chat'} busy={assistantBusy && screen === 'chat'}
-              hidden={companionHidden} onHide={() => setCompanionHidden(true)}
+            <MotivCompanion inChat={screen === 'chat'} hidden={companionHidden} onHide={() => setCompanionHidden(true)}
               onOpenChat={() => goChat(null, screen)} />
           )}
           {topUp && (chatPreview ? (

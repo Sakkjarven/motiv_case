@@ -1,9 +1,11 @@
 .motiv-companion { position:absolute; right:18px; bottom:100px; width:76px; height:76px; z-index:5; }
-.companion-button { position:relative; display:block; padding:0; width:76px; height:76px; border:0; border-radius:50%; background:#f57219; cursor:grab; touch-action:none; box-shadow:0 6px 24px #0008, 0 0 0 3px #f572192b; -webkit-tap-highlight-color:transparent; }
+.companion-button { position:relative; display:block; padding:0; width:76px; height:76px; border:0; border-radius:50%; background:transparent; cursor:grab; touch-action:none; box-shadow:0 6px 24px #0008, 0 0 0 3px #f572192b; -webkit-tap-highlight-color:transparent; }
 .companion-button:focus-visible, .companion-hide:focus-visible, .companion-header-restore:focus-visible { outline:2px solid #fff; outline-offset:4px; }
 .companion-button:not(:disabled):active { transform:none; }
-.companion-motion { display:block; width:100%; height:100%; border-radius:50%; overflow:hidden; animation:motiv-float 4s ease-in-out infinite; }
+.motiv-avatar { display:block; width:100%; height:100%; border-radius:50%; background:#f57219; overflow:hidden; }
+.companion-motion { display:block; width:100%; height:100%; }
 .companion-motion svg { display:block; width:100%; height:100%; user-select:none; pointer-events:none; }
+.companion-motion.floating { animation:motiv-float 4s ease-in-out infinite; }
 .companion-motion.thinking { animation:motiv-turn 2.4s linear infinite; }
 .companion-motion.clicked { animation:motiv-turn .65s cubic-bezier(.2,.8,.25,1) both; }
 .companion-online { position:absolute; bottom:2px; right:3px; width:12px; height:12px; border:3px solid #191919; border-radius:50%; background:#49c66c; pointer-events:none; }
@@ -20,4 +22,4 @@
 @keyframes motiv-float { 0%,100% { transform:translateY(0) rotate(-4deg); } 50% { transform:translateY(-4px) rotate(4deg); } }
 @keyframes motiv-turn { from { transform:rotate(0); } to { transform:rotate(360deg); } }
 @keyframes motiv-bubble { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
-@media (prefers-reduced-motion:reduce) { .companion-motion,.companion-motion.thinking,.companion-motion.clicked,.companion-bubble { animation:none; } }
+@media (prefers-reduced-motion:reduce) { .companion-motion.floating,.companion-motion.thinking,.companion-motion.clicked,.companion-bubble { animation:none; } }

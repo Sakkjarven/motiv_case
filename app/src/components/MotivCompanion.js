@@ -7,7 +7,23 @@ const phrases = [
   'Не работает интернет? Откроем чат поддержки.',
 ];
 
-export default function MotivCompanion({ busy, inChat, onOpenChat, hidden, onHide }) {
+export function MotivAvatar({ className = '', motion = '' }) {
+  return (
+    <span className={`motiv-avatar ${className}`} aria-hidden="true">
+      <span className={`companion-motion ${motion}`}>
+        <svg viewBox="0 0 240 240" focusable="false">
+          <g fill="white">
+            <path d="M37 103H68L58 84L86 69L104 100Q119 123 103 145L86 169L58 153L68 136H37Z" />
+            <path d="M97 63L123 48L137 74L149 39L177 54L164 83H183V115H148Q128 115 117 98Z" />
+            <path d="M149 125H183V157H165L178 184L150 201L136 175L123 196L96 181L116 145Q127 125 149 125Z" />
+          </g>
+        </svg>
+      </span>
+    </span>
+  );
+}
+
+export default function MotivCompanion({ inChat, onOpenChat, hidden, onHide }) {
   const [position, setPosition] = useState(null);
   const [phrase, setPhrase] = useState(0);
   const [bubble, setBubble] = useState(true);
@@ -55,7 +71,7 @@ export default function MotivCompanion({ busy, inChat, onOpenChat, hidden, onHid
     });
     observer.observe(parent);
     return () => observer.disconnect();
-  }, [hidden]);
+  }, [hidden, inChat]);
 
   function open() {
     if (moved.current) { moved.current = false; return; }
@@ -64,7 +80,7 @@ export default function MotivCompanion({ busy, inChat, onOpenChat, hidden, onHid
     clearTimeout(spinTimer.current);
     spinTimer.current = setTimeout(() => setSpinning(false), 650);
     setBubble(false);
-    if (!inChat) onOpenChat();
+    onOpenChat();
   }
 
   function startDrag(event) {
@@ -99,31 +115,19 @@ export default function MotivCompanion({ busy, inChat, onOpenChat, hidden, onHid
     }
   }
 
-  if (hidden) return null;
+  if (hidden || inChat) return null;
 
   return (
     <div ref={node} className={'motiv-companion' + (dragging ? ' dragging' : '') + (position?.x < 150 ? ' near-left' : '')}
       style={position ? { left: position.x, top: position.y, right: 'auto', bottom: 'auto' } : undefined}>
-      {(busy || (bubble && !inChat)) && (
-        <div className="companion-bubble">
-          {busy ? 'Разбираюсь в вашем вопросе…' : phrases[phrase]}
-        </div>
-      )}
+      {bubble && <div className="companion-bubble">{phrases[phrase]}</div>}
       <button type="button" className="companion-hide" aria-label="Скрыть помощника"
         onClick={onHide}>×</button>
-      <button type="button" className="companion-button" aria-label={inChat ? 'Помощник МОТИВ' : 'Открыть чат с помощником МОТИВ'}
+      <button type="button" className="companion-button" aria-label="Открыть чат с помощником МОТИВ"
         title="Нажмите, чтобы открыть чат. Перетащите, чтобы переместить."
         onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag}
         onPointerCancel={(event) => { moved.current = true; endDrag(event); }} onClick={open}>
-        <span className={'companion-motion' + (busy ? ' thinking' : '') + (spinning ? ' clicked' : '')}>
-          <svg viewBox="0 0 240 240" aria-hidden="true" focusable="false">
-            <g fill="white">
-              <path d="M37 103H68L58 84L86 69L104 100Q119 123 103 145L86 169L58 153L68 136H37Z" />
-              <path d="M97 63L123 48L137 74L149 39L177 54L164 83H183V115H148Q128 115 117 98Z" />
-              <path d="M149 125H183V157H165L178 184L150 201L136 175L123 196L96 181L116 145Q127 125 149 125Z" />
-            </g>
-          </svg>
-        </span>
+        <MotivAvatar motion={spinning ? 'clicked' : 'floating'} />
         <span className="companion-online" aria-hidden="true" />
       </button>
     </div>

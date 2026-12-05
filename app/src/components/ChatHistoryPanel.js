@@ -10,7 +10,7 @@ export default function ChatHistoryPanel({
   const closeRef = useRef(null);
   const closeTimer = useRef(null);
   const [closing, setClosing] = useState(false);
-  useEffect(() => { closeRef.current?.focus(); }, []);
+  useEffect(() => { closeRef.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => () => clearTimeout(closeTimer.current), []);
   const close = () => {
     if (closing) return;

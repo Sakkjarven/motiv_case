@@ -6,6 +6,7 @@ import {
 } from '../stand';
 import { IconBack, IconSend } from '../icons';
 import Hourglass from '../components/Hourglass';
+import { MotivAvatar } from '../components/MotivCompanion';
 import ServiceSheet from '../components/ServiceSheet';
 import TopUpSheet from '../components/TopUpSheet';
 
@@ -72,15 +73,11 @@ function listEntry(chat) {
   };
 }
 
-export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged, onSessionExpired, onBusyChange }) {
+export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged, onSessionExpired }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    onBusyChange?.(busy && active);
-    return () => onBusyChange?.(false);
-  }, [busy, active, onBusyChange]);
-  const [waiting, setWaiting] = useState(false);    // ждём первое событие от агента
+  const [progress, setProgress] = useState(null);    // пустая строка до первого статуса
   const [persona, setPersona] = useState('assistant');
   const [topUp, setTopUp] = useState(null);         // кнопка пополнения { kind: 'topup', amount }
   const [sheet, setSheet] = useState(null);         // кнопка услуги, для которой открыт диалог подтверждения
@@ -101,13 +98,16 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   const inputRef = useRef(null);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const endRef = useRef(null);
+  const chatBody = useRef(null);
+  const historyOpenRef = useRef(historyOpen);
+  historyOpenRef.current = historyOpen;
 
   useEffect(() => {
-    if (!active) return;
+    const body = chatBody.current;
+    if (!active || historyOpenRef.current || !body) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    endRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'end' });
-  }, [messages, waiting, active]);
+    body.scrollTo({ top: body.scrollHeight, behavior: reduced ? 'auto' : 'smooth' });
+  }, [messages, progress, active]);
 
   const push = useCallback((m) => {
     const id = nid();
@@ -119,9 +119,8 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   const cancelTurn = useCallback(() => {
     turnRequest.current?.abort();
     turnRequest.current = null;
-    setWaiting(false);
+    setProgress(null);
     setBusy(false);
-    setMessages((previous) => previous.filter((message) => !message.steps || message.done));
   }, []);
 
   useEffect(() => {
@@ -188,12 +187,10 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     const request = new AbortController();
     turnRequest.current = request;
     setBusy(true);
-    setWaiting(true);
-    let stepsId = null;
+    setProgress('');
     let hasResult = false;
     let handedOff = false;
     let lastResultId = null;
-    const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
     try {
       let conversationId = chatId;
       if (!chatPreview && !conversationId) {
@@ -206,20 +203,14 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       for await (const ev of runAgent({ message, topic, conversationId, signal: request.signal })) {
         if (request.signal.aborted) return;
         if (!ev || !ev.type) continue;
-        setWaiting(false);
         if (ev.type === 'status' && typeof ev.label === 'string') {
-          if (!stepsId) {
-            stepsId = nid();
-            setMessages((prev) => [...prev, { id: stepsId, role: 'assistant', steps: [ev.label], time: now() }]);
-          } else {
-            patch(stepsId, (m) => ({ ...m, steps: [...m.steps, ev.label] }));
-          }
+          if (!hasResult && ev.label.trim()) setProgress(ev.label);
         } else if (ev.type === 'message' && typeof ev.text === 'string') {
-          closeSteps();
+          setProgress(null);
           hasResult = true;
           lastResultId = push({ role: 'assistant', text: ev.text, buttons: knownButtons(ev.buttons) });
         } else if (ev.type === 'card' && typeof ev.title === 'string' && Array.isArray(ev.rows)) {
-          closeSteps();
+          setProgress(null);
           hasResult = true;
           const rows = ev.rows.filter((row) => row && typeof row.label === 'string'
             && (typeof row.value === 'string' || typeof row.value === 'number'));
@@ -230,12 +221,12 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
             patch(lastResultId, (m) => ({ ...m, responseId: ev.response_id, conversationId, feedbackEligible: true }));
           }
         } else if (ev.type === 'handoff' && !handedOff) {
-          closeSteps();
+          setProgress(null);
           hasResult = true;
           handedOff = true;
           await doHandoff(ev, request.signal);
         } else if (ev.type === 'error' && typeof ev.text === 'string') {
-          closeSteps();
+          setProgress(null);
           hasResult = true;
           push({ role: 'assistant', error: true, text: ev.text });
         }
@@ -251,8 +242,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     } finally {
       if (turnRequest.current === request) {
         turnRequest.current = null;
-        closeSteps();
-        setWaiting(false);
+        setProgress(null);
         setBusy(false);
       }
     }
@@ -352,14 +342,14 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     id: chatId,
     title: chats.find((chat) => chat.id === chatId)?.title || messages.find((m) => m.role === 'user')?.text.slice(0, 60) || 'Новый чат',
     updated: now(),
-    messages: messages.filter((m) => !m.steps).map((m) => ({ ...m, buttons: undefined })),
+    messages: messages.map((m) => ({ ...m, buttons: undefined })),
     persona,
   });
   const visibleChats = chatPreview && messages.length && !chats.some((chat) => chat.id === chatId)
     ? [currentChat(), ...chats] : chats;
   const closeHistory = () => {
     setHistoryOpen(false);
-    historyButton.current?.focus();
+    historyButton.current?.focus({ preventScroll: true });
   };
   const applyConversation = (detail) => {
     const [greeting, ...history] = detail?.messages || [];
@@ -459,8 +449,9 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     <>
       <div className="conv">
         <button className="conv-back" onClick={onBack} aria-label="Назад"><IconBack /></button>
-        <div className={'conv-av' + (persona === 'operator' ? '' : ' ai-glass-avatar')}>
-          <img src={`${process.env.PUBLIC_URL}/${persona === 'operator' ? 'operator.jpg' : 'assistent.jpg'}`} alt="" />
+        <div className="conv-av">
+          {persona === 'operator' ? <img src={`${process.env.PUBLIC_URL}/operator.jpg`} alt="" />
+            : <MotivAvatar />}
         </div>
         <div className="conv-meta">
           <div className="conv-name">{persona === 'operator' ? 'Оператор поддержки' : 'Виртуальный ассистент'}</div>
@@ -474,57 +465,57 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         </button>
       </div>
 
-      <div className="screen-body chat-body" role="log" aria-label="Переписка">
+      <div ref={chatBody} className="screen-body chat-body" role="log" aria-label="Переписка">
         {[{ ...GREETING, text: greetingText }, ...messages].map((m) => {
-          if (m.steps) {
-            return (
-              <div key={m.id} className="diag-steps">
-                {m.steps.map((label, i) => {
-                  const active = !m.done && i === m.steps.length - 1;
-                  return (
-                    <div key={i} className={'diag-step' + (active ? '' : ' done')}>
-                      {active ? <Hourglass /> : <span className="tick">✓</span>}<span>{label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          }
           const isUser = m.role === 'user';
-          return (
-            <React.Fragment key={m.id}>
-              <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '') + (m.menu ? ' chat-greeting' : '')}>
-                {m.card ? (
-                  <div className="kv-card">
-                    {m.card.title && <div className="kv-title">{m.card.title}</div>}
-                    {m.card.rows.map((r, i) => (
-                      <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
-                    ))}
-                  </div>
-                ) : formatText(m.text, !isUser)}
-                {m.buttons && m.buttons.length > 0 && (
-                  <div className="msg-actions-row">
-                    {m.buttons.map((b, i) => (
-                      <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
-                        disabled={busy || historyBusy} onClick={() => onButton(b)}>
-                        {b.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {m.time && <span className="t">{m.time}</span>}
-              </div>
-              {!isUser && !m.system && !m.error && m.feedbackEligible && m.responseId && (
-                <AnswerFeedback key={m.responseId} conversationId={m.conversationId} responseId={m.responseId}
-                  initial={m.feedback} onSessionExpired={onSessionExpired}
-                  onSaved={(feedback) => patch(m.id, (item) => ({ ...item, feedback }))} />
+          const bubble = (
+            <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '') + (m.menu ? ' chat-greeting' : '')}>
+              {m.card ? (
+                <div className="kv-card">
+                  {m.card.title && <div className="kv-title">{m.card.title}</div>}
+                  {m.card.rows.map((r, i) => (
+                    <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
+                  ))}
+                </div>
+              ) : formatText(m.text, !isUser)}
+              {m.buttons && m.buttons.length > 0 && (
+                <div className="msg-actions-row">
+                  {m.buttons.map((b, i) => (
+                    <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
+                      disabled={busy || historyBusy} onClick={() => onButton(b)}>
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
               )}
-            </React.Fragment>
+              {m.time && <span className="t">{m.time}</span>}
+            </div>
+          );
+          if (isUser) return <React.Fragment key={m.id}>{bubble}</React.Fragment>;
+          return (
+            <div key={m.id} className="chat-reply">
+              {!m.system && <MotivAvatar className="chat-reply-avatar" />}
+              <div className="chat-reply-content">
+                {bubble}
+                {!m.system && !m.error && m.feedbackEligible && m.responseId && (
+                  <AnswerFeedback key={m.responseId} conversationId={m.conversationId} responseId={m.responseId}
+                    initial={m.feedback} onSessionExpired={onSessionExpired}
+                    onSaved={(feedback) => patch(m.id, (item) => ({ ...item, feedback }))} />
+                )}
+              </div>
+            </div>
           );
         })}
 
-        {waiting && <div className="typing"><span /><span /><span /></div>}
-        <div ref={endRef} />
+        {progress !== null && (
+          <div className="chat-reply">
+            <MotivAvatar className="chat-reply-avatar" motion="thinking" />
+            <div className="chat-reply-content">
+              {progress ? <div className="diag-steps" role="status"><Hourglass /><span>{progress}</span></div>
+                : <div className="typing" role="status" aria-label="Ожидаем ответ"><span /><span /><span /></div>}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="inputbar">
