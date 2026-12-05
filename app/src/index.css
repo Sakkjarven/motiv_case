@@ -15,6 +15,7 @@
   --muted: #9a9a9a;
   --muted2: #8a8a8a;
   --orange: #f37021;
+  --orange-fill: #c74e00;
   --track: #3a3a3a;
   --recv: #272a2f;
   --sent: #9d5a2d;
@@ -132,7 +133,7 @@ button { font-family: inherit; }
 .bal-sum { font-size: 32px; font-weight: 700; letter-spacing: -.5px; }
 .bal-sum .rub { font-weight: 600; }
 .btn-fill {
-  background: var(--orange); color: #fff; border: none; border-radius: 10px;
+  background: var(--orange-fill); color: #fff; border: none; border-radius: 10px;
   padding: 11px 22px; font-size: 15px; font-weight: 600; cursor: pointer;
 }
 .btn-block { width: 100%; }
@@ -199,7 +200,7 @@ button { font-family: inherit; }
 
 .choices { display: flex; gap: 10px; align-self: flex-start; margin: 2px 0 12px; flex-wrap: wrap; }
 .choice-btn {
-  background: var(--orange); color: #fff; border: none; border-radius: 9px;
+  background: var(--orange-fill); color: #fff; border: none; border-radius: 9px;
   padding: 9px 22px; font-size: 14px; font-weight: 600; cursor: pointer;
 }
 .choice-btn:last-child { background: var(--inner); border: 1px solid var(--track); color: #e8e8e8; }
@@ -295,7 +296,7 @@ button { font-family: inherit; }
 
 .msg-action-btn {
   display: inline-block; margin-top: 10px; padding: 9px 18px; border-radius: 9px;
-  background: var(--orange); color: #fff; font-size: 14px; font-weight: 600;
+  background: var(--orange-fill); color: #fff; font-size: 14px; font-weight: 600;
   text-decoration: none; cursor: pointer;
 }
 
@@ -334,7 +335,7 @@ button { font-family: inherit; }
 .input-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 14px 0; }
 .inputbar input { flex: 1; background: var(--inner); border: 1px solid var(--track); border-radius: 12px; color: #fff; font-size: 14px; outline: none; padding: 11px 14px; }
 .inputbar input::placeholder { color: var(--muted2); }
-.send-btn { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 12px; border: none; background: var(--orange); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.send-btn { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 12px; border: none; background: var(--orange-fill); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .send-btn:disabled { background: var(--track); cursor: default; }
 .send-btn svg { width: 20px; height: 20px; }
 
@@ -346,7 +347,7 @@ button { font-family: inherit; }
 @keyframes hourglass-spin { 0% { transform: rotate(0deg); } 50% { transform: rotate(180deg); } 100% { transform: rotate(180deg); } }
 
 /* --- Кнопки действий под сообщением ассистента --- */
-.msg-action-btn { display: inline-block; margin-top: 8px; padding: 9px 14px; border-radius: 10px; background: var(--orange); color: #fff !important; border: none; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; }
+.msg-action-btn { display: inline-block; margin-top: 8px; padding: 9px 14px; border-radius: 10px; background: var(--orange-fill); color: #fff !important; border: none; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; }
 .msg-action-btn.secondary { background: var(--inner); border: 1px solid var(--orange); color: var(--orange) !important; }
 .msg-actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .diag-sms-hint { margin-top: 6px; font-size: 12px; color: var(--muted); }
@@ -476,4 +477,69 @@ button:not(:disabled):active { transform: scale(.97); }
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ---------- stopcode webview: proposals, resolved actions, interruptions ---------- */
+.msg > .kv-card { margin-top: 6px; }
+.msg.proposal {
+  border: 1px solid var(--orange);
+  background: linear-gradient(0deg, rgba(243,112,33,.10), rgba(243,112,33,.10)), var(--recv);
+}
+.msg.resolved { opacity: .92; }
+.msg.interrupted { border: 1px solid #7a5a2b; }
+.msg-note { margin-top: 6px; font-size: 12px; color: var(--muted); line-height: 1.35; }
+.msg-text p:first-child { margin-top: 0; }
+.msg-text p:last-child { margin-bottom: 0; }
+.chat-body { padding-bottom: 18px; }
+@media (max-width: 360px) {
+  .msg { max-width: 94%; }
+  .msg-actions-row { flex-direction: column; align-items: stretch; }
+  .msg-action-btn { width: 100%; text-align: center; }
+  .chat-greeting .msg-actions-row { grid-template-columns: 1fr; }
+}
+
+
+/* ---------- stopcode webview: safe-area, модальности, доступность ---------- */
+.stage { min-height: 100vh; min-height: 100dvh; }
+.screen { height: 100vh; height: 100dvh; }
+.statusbar { padding-top: calc(11px + env(safe-area-inset-top)); }
+.inputbar { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+.tabbar { padding-bottom: calc(11px + env(safe-area-inset-bottom)); }
+.chat-history { padding-bottom: calc(16px + env(safe-area-inset-bottom)); overflow-y: auto; }
+.sheet {
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: calc(22px + env(safe-area-inset-bottom));
+}
+.sheet-btns {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-top: 8px;
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--card);
+}
+.inputbar input { font-size: 16px; }
+.chat-history-editor input { font-size: 16px; }
+.code-input:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 2px;
+  border-color: var(--orange);
+}
+.conv-back { min-width: 44px; min-height: 44px; justify-content: center; align-items: center; margin-left: -10px; }
+.conv-meta { min-width: 0; }
+.conv-name, .conv-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-icon-btn { min-width: 44px; min-height: 44px; }
+.msg.out .t { color: rgba(255, 255, 255, .9); }
+.msg-action-btn { min-height: 44px; }
+.presets .btn-ghost { min-height: 44px; }
+.chat-history-menu button, .chat-history-editor button { min-height: 44px; }
+@media (max-width: 360px) {
+  .msg .kv-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .msg .kv-row b { text-align: left; }
+  .sheet-kv { flex-wrap: wrap; gap: 2px 12px; }
+  .sheet-btns { flex-wrap: wrap; }
+  .sheet-tt, .sheet-kv b { overflow-wrap: anywhere; }
 }
