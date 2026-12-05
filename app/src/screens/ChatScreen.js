@@ -73,6 +73,24 @@ function listEntry(chat) {
   };
 }
 
+function previewTitle(messages, chats, chatId) {
+  const saved = chats.find((chat) => chat.id === chatId);
+  if (saved?.title && saved.title !== 'Новый чат') return saved.title;
+  const first = messages.find((message) => message.role === 'user' && !message.navigation);
+  const text = first?.text.trim().replace(/\s+/g, ' ');
+  if (!text) return 'Новый чат';
+
+  const base = text.length <= 70 ? text : `${text.slice(0, 69).trimEnd()}…`;
+  const taken = new Set(chats.filter((chat) => chat.id !== chatId).map((chat) => chat.title));
+  taken.add('Новый чат');
+  let title = base;
+  for (let number = 2; taken.has(title); number += 1) {
+    const suffix = ` (${number})`;
+    title = base.slice(0, 70 - suffix.length).trimEnd() + suffix;
+  }
+  return title;
+}
+
 export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged, onSessionExpired }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -255,7 +273,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   }, [seed, active, busy, send, onConsumeSeed]);
 
   useEffect(() => {
-    if (chatPreview || !active || !historyOpen || historyBusy) return;
+    if (chatPreview || !active || !historyOpen || historyBusy || busy) return;
     const request = new AbortController();
     setHistoryLoading(true);
     listConversations(request.signal)
@@ -269,7 +287,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       })
       .finally(() => { if (!request.signal.aborted) setHistoryLoading(false); });
     return () => request.abort();
-  }, [active, historyBusy, historyOpen, historyRetry, onSessionExpired]);
+  }, [active, busy, historyBusy, historyOpen, historyRetry, onSessionExpired]);
 
   const showMenu = (title, buttons, trail) => {
     setMenuTrail(trail);
@@ -340,7 +358,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
 
   const currentChat = () => ({
     id: chatId,
-    title: chats.find((chat) => chat.id === chatId)?.title || messages.find((m) => m.role === 'user')?.text.slice(0, 60) || 'Новый чат',
+    title: previewTitle(messages, chats, chatId),
     updated: now(),
     messages: messages.map((m) => ({ ...m, buttons: undefined })),
     persona,
