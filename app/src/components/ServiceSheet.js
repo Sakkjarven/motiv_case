@@ -47,7 +47,7 @@ export default function ServiceSheet({ button, onDone, onClose }) {
     setStep('sending');
     try {
       const r = await checkService(item.id, action);
-      if (typeof r?.query_id !== 'string' || !r.query_id) throw new Error('Стенд не вернул запрос для подтверждения.');
+      if (typeof r?.query_id !== 'string' || !r.query_id) throw new Error('Не удалось подготовить подтверждение.');
       setQuery(r);
       setCode('');
       setStep('code');
@@ -67,7 +67,7 @@ export default function ServiceSheet({ button, onDone, onClose }) {
     setStep('confirming');
     try {
       const r = await confirmService(query.query_id, code.trim());
-      if (r?.ok !== true) throw new Error('Стенд не подтвердил изменение услуги.');
+      if (r?.ok !== true) throw new Error('Не удалось подтвердить изменение услуги.');
       setCode('');
       onDone(r);
     } catch (e) {
@@ -112,7 +112,7 @@ export default function ServiceSheet({ button, onDone, onClose }) {
           <>
             <div className="sheet-tt">Введите код из SMS</div>
             <div className="sheet-note">
-              Код отправлен на ваш номер. На стенде SMS приходят в{' '}
+              Код отправлен на ваш номер. Откройте{' '}
               <a href={phoneUrl()} target="_blank" rel="noopener noreferrer">телефон абонента</a>.
             </div>
             <input className="code-input" value={code} autoFocus inputMode="numeric" maxLength={6}

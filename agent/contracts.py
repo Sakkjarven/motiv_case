@@ -169,7 +169,7 @@ class StandError(Exception):
     """Ошибка стенда с сохранённым статусом, кодом и текстом для абонента."""
 
     def __init__(self, status: int, code: int | None = None, message: str = "") -> None:
-        super().__init__(message or f"Ошибка стенда ({status})")
+        super().__init__(message or f"Ошибка сервиса ({status})")
         self.status = status
         self.code = code
         self.message = message
@@ -178,14 +178,14 @@ class StandError(Exception):
 class StandTimeout(StandError):
     """Стенд не ответил за отведённое время."""
 
-    def __init__(self, message: str = "Стенд не ответил вовремя") -> None:
+    def __init__(self, message: str = "Сервис не ответил вовремя") -> None:
         super().__init__(504, code=None, message=message)
 
 
 class StandUnavailable(StandError):
     """Стенд недоступен (сеть, DNS, TLS)."""
 
-    def __init__(self, message: str = "Стенд временно недоступен") -> None:
+    def __init__(self, message: str = "Сервис временно недоступен") -> None:
         super().__init__(503, code=None, message=message)
 
 

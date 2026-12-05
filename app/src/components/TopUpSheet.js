@@ -37,7 +37,7 @@ export default function TopUpSheet({ amount: initial, onDone, onClose }) {
     try {
       const result = await createPaymentLink(Math.round(value * 100) / 100);
       if (typeof result?.payment_id !== 'string' || !paymentUrl(result.url)) {
-        throw new Error('Стенд не вернул действительную ссылку на оплату.');
+        throw new Error('Не удалось получить ссылку на оплату.');
       }
       setLink(result);
     } catch (e) {
@@ -56,7 +56,7 @@ export default function TopUpSheet({ amount: initial, onDone, onClose }) {
     try {
       const state = await getPaymentStatus(link.payment_id);
       if (state.status !== 'paid') {
-        setError(state.status === 'expired' ? 'Срок ссылки истёк. Создайте новую ссылку.' : 'Оплата пока не подтверждена стендом.');
+        setError(state.status === 'expired' ? 'Срок ссылки истёк. Создайте новую ссылку.' : 'Оплата пока не подтверждена.');
         if (state.status === 'expired') setLink(null);
         return;
       }

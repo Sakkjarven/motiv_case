@@ -140,10 +140,10 @@ class SessionService:
         try:
             profile = await stand.get_profile(access_token)
         except StandError as exc:
-            raise SessionError(401, exc.code, exc.message or "Стенд не подтвердил токен") from exc
+            raise SessionError(401, exc.code, exc.message or "Не удалось подтвердить сессию") from exc
         owner_id = profile.owner_id
         if not owner_id:
-            raise SessionError(502, None, "Стенд не подтвердил владельца токена")
+            raise SessionError(502, None, "Не удалось подтвердить владельца сессии")
         return owner_id
 
     async def login(self, username: str, password: str) -> SessionRecord:

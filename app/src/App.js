@@ -171,7 +171,7 @@ export default function App() {
             <div className="sheet-backdrop" onClick={() => setTopUp(false)}>
               <div className="sheet" onClick={(event) => event.stopPropagation()}>
                 <div className="sheet-tt">Пополнение баланса</div>
-                <p className="sheet-note">Оплата доступна при подключении стенда.</p>
+                <p className="sheet-note">Оплата временно недоступна.</p>
                 <button className="sheet-row muted" onClick={() => setTopUp(false)}>Закрыть</button>
               </div>
             </div>

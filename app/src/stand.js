@@ -6,7 +6,9 @@ const LEGACY_SESSION_KEY = 'motiv_stand_session';
 
 export class StandError extends Error {
   constructor(status, body) {
-    super(body?.message || (typeof body?.detail === 'string' && body.detail) || ('Ошибка стенда (' + status + ')'));
+    const message = body?.message || (typeof body?.detail === 'string' && body.detail) || ('Ошибка сервиса (' + status + ')');
+    super(typeof message === 'string' && /стенд|хакатон|enigma/i.test(message)
+      ? 'Не удалось выполнить запрос. Попробуйте позже.' : message);
     this.status = status;
     this.code = body?.code;
     this.body = body || {};

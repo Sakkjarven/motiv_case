@@ -115,7 +115,7 @@ def _kb_answer(articles, topic):
         for sentence in re.split(r"(?<=[.!?])\s+|\n+", str(article.get("text") or "")):
             if not re.search(terms[topic], sentence, re.I):
                 continue
-            if _DOC_URLS.search(sentence) or "…" in sentence or "..." in sentence:
+            if _DOC_URLS.search(sentence) or re.search(r"стенд|хакатон|enigma", sentence, re.I) or "…" in sentence or "..." in sentence:
                 continue
             excerpt = _text(sentence, 200)
             if excerpt and excerpt.endswith((".", "!", "?")):
@@ -265,7 +265,7 @@ async def handle(msg: ChatIn, bearer: str):
             profile = await stand.read_profile()
         facts = extract_billing(profile)
         if topup_requested:
-            yield message("Выберите сумму в форме пополнения. Оплату вы подтверждаете на странице стенда.",
+            yield message("Выберите сумму пополнения. Оплату вы подтвердите на следующем шаге.",
                           [{"kind": "topup", "label": "Выбрать сумму"}])
             return
         if list_services:
@@ -394,7 +394,7 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
                            "feedback_eligible": outcome == "answered"})
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
-            text = "Войдите в приложение снова." if code in {401, 403} else "Стенд не подтвердил данные. Попробуйте позже."
+            text = "Войдите в приложение снова." if code in {401, 403} else "Не удалось получить данные. Попробуйте позже."
             yield sse({"type": "error", "text": text})
         except (httpx.RequestError, StandProtocolError):
             yield sse({"type": "error", "text": "Данные сейчас недоступны. Попробуйте позже."})

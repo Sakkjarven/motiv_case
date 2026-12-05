@@ -29,7 +29,7 @@ export default function LoginScreen({ onLogin, sessionError }) {
       <div className="topbar"><div className="topbar-title">Вход</div></div>
       <form className="card login" onSubmit={submit}>
         <label className="fld">
-          <span>Тестовый абонент</span>
+          <span>Выберите номер</span>
           <select value={msisdn} onChange={(e) => setMsisdn(e.target.value)}>
             {TEST_USERS.map(([m, label], i) => (
               <option key={m} value={m}>{`${i + 1}. ${fmtPhone(m)} — ${label}`}</option>
@@ -47,7 +47,6 @@ export default function LoginScreen({ onLogin, sessionError }) {
         {error && <div className="form-err">{error}</div>}
         <button className="btn-fill btn-block" disabled={busy}>{busy ? 'Входим…' : 'Войти'}</button>
       </form>
-      <div className="version">{chatPreview ? 'Предпросмотр · тестовые данные' : 'Тестовый стенд. Все данные вымышленные.'}</div>
     </div>
   );
 }

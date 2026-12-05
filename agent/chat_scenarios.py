@@ -37,13 +37,13 @@ def internet_events(profile, *, slow=False):
     facts = extract_billing(profile)
     diagnosis = diagnose_internet(facts)
     if diagnosis.missing:
-        return [message("В данных стенда не хватает сведений для завершения проверки. "
+        return [message("Не хватает данных для завершения проверки. "
                         "Не буду рассчитывать сумму без подтверждённых данных.", [operator_button()], outcome="needs_input")], diagnosis
     if diagnosis.cause == C.REGIONAL_RESTRICTION:
         explanation = ("В вашем регионе действует ограничение мобильного интернета. "
                        "Доступны ресурсы из белого списка МОТИВ. Срок снятия ограничения неизвестен.")
         if slow:
-            explanation += " Скорость соединения стенд не измеряет. Какие сайты открываются медленно?"
+            explanation += " Измерить скорость соединения не удалось. Какие сайты открываются медленно?"
         return [message(explanation, [{"kind": "link", "label": "Список доступных ресурсов",
                                        "url": "https://whitelist.motivtelecom.ru/"}],
                         outcome="needs_input" if slow else None)], diagnosis
@@ -64,11 +64,11 @@ def internet_events(profile, *, slow=False):
             + (" Её можно подключить ниже." if diagnosis.services else ""),
         C.ACCESSIBLE_INTERNET: "Активен «Доступный интернет»: работают только Госуслуги и ВКонтакте."
             + (" Услугу можно отключить после подтверждения." if diagnosis.services else ""),
-        C.CHECK_APN: "Причины из регламента в биллинге не обнаружены. Следующий шаг — проверить "
+        C.CHECK_APN: "Причина проблемы пока не обнаружена. Следующий шаг — проверить "
             "настройки точки доступа APN. Если это не поможет, передам вопрос оператору.",
     }
     if slow and diagnosis.cause == C.CHECK_APN:
-        texts[C.CHECK_APN] = "Биллинг не показывает причины замедления. Уточните место и время, а также медленно ли открываются все сайты."
+        texts[C.CHECK_APN] = "Причина замедления пока не обнаружена. Уточните место и время, а также медленно ли открываются все сайты."
     events = [message(texts[diagnosis.cause], outcome="needs_input" if slow and diagnosis.cause == C.CHECK_APN else None)]
     if diagnosis.cause == C.SUBSCRIPTION_UNPAID and facts.subscription_kopecks is not None:
         rows.append({"label": "Абонплата", "value": format_money(facts.subscription_kopecks)})
@@ -84,7 +84,7 @@ def internet_events(profile, *, slow=False):
         amount = diagnosis.payable_topup_kopecks
         buttons.append({"kind": "topup", "label": "Пополнить на " + format_money(amount), "amount": amount / 100})
         if amount != diagnosis.calculated_topup_kopecks:
-            events.append(message("Минимальный платёж на стенде — 1 ₽; кнопка учитывает этот минимум."))
+            events.append(message("Минимальный платёж — 1 ₽; кнопка учитывает этот минимум."))
     if diagnosis.payment_blocker:
         explanation = {
             "payment_limit_exceeded": "Необходимая сумма превышает оставшийся лимит пополнения.",

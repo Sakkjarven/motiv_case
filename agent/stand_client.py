@@ -73,7 +73,7 @@ class StandClient:
             return StandTimeout()
         if isinstance(exc, httpx.TransportError):
             return StandUnavailable()
-        return StandUnavailable(str(exc)[:200] or "Стенд временно недоступен")
+        return StandUnavailable(str(exc)[:200] or "Сервис временно недоступен")
 
     async def _request(self, method: str, path: str, *, bearer: str | None = None, **kw) -> httpx.Response:
         try:
@@ -95,6 +95,8 @@ class StandClient:
             body = {}
         code = body.get("code") if isinstance(body, dict) else None
         message = (body.get("message") if isinstance(body, dict) else None) or ""
+        if isinstance(message, str) and any(word in message.casefold() for word in ("стенд", "хакатон", "enigma")):
+            message = "Не удалось выполнить запрос. Попробуйте позже."
         raise StandError(response.status_code, code=code, message=message)
 
     # -- OAuth ------------------------------------------------------------------
@@ -133,7 +135,7 @@ class StandClient:
         try:
             raw = response.json()
         except ValueError as exc:
-            raise StandUnavailable("Стенд вернул некорректный JSON профиля") from exc
+            raise StandUnavailable("Не удалось получить данные профиля") from exc
         try:
             return ProfileSnapshot.model_validate(raw)
         except pydantic.ValidationError:
@@ -150,7 +152,7 @@ class StandClient:
         try:
             raw = response.json()
         except ValueError as exc:
-            raise StandUnavailable("Стенд вернул некорректный JSON базы знаний") from exc
+            raise StandUnavailable("Не удалось получить справочные данные") from exc
         if not isinstance(raw, dict) or not isinstance(raw.get("results"), list):
             return []
         articles: list[KBArticle] = []

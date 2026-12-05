@@ -110,7 +110,7 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
         data = json.loads((Path(__file__).parents[1] / 'agent/tests/fixtures/profile_restriction.json').read_text('utf8'))
         for query, answer, expected_calls in [
             ('Не работает интернет', 'белого списка', ['GET /profile']),
-            ('Медленно работает интернет', 'Скорость соединения стенд не измеряет', ['GET /profile']),
+            ('Медленно работает интернет', 'Измерить скорость соединения не удалось', ['GET /profile']),
             ('Сколько осталось интернета?', 'Остаток', ['GET /profile']),
             ('Как раздать интернет?', 'инструкции', ['GET /kb/search']),
             ('Интернет', 'хотите узнать', []),

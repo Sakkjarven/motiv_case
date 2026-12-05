@@ -151,7 +151,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       }, signal);
       if (signal?.aborted) return;
       if ((typeof r?.ticket_id !== 'string' && typeof r?.ticket_id !== 'number') || !String(r.ticket_id).trim()) {
-        throw new Error('Стенд не вернул номер обращения.');
+        throw new Error('Не удалось получить номер обращения.');
       }
       setPersona('operator');
       push({ role: 'assistant', system: true, text: `${r.message || 'Обращение передано оператору.'} Номер обращения: **${r.ticket_id}**.` });
@@ -181,7 +181,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     push({ role: 'user', text });
 
     if (persona === 'operator') {
-      push({ role: 'assistant', system: true, text: 'Чат в тестовом режиме: здесь вам ответил бы оператор.' });
+      push({ role: 'assistant', system: true, text: 'Обращение зарегистрировано. Продолжить переписку здесь пока нельзя.' });
       return;
     }
 
@@ -323,7 +323,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       setQuestionContext('');
       send(b.text || b.label, undefined, '');
     }
-    else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции на стенде отключены.' });
+    else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции недоступны.' });
     else if (b.kind === 'link') {
       const url = safeChatUrl(b.url);
       if (url) window.open(url, '_blank', 'noopener,noreferrer');

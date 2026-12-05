@@ -75,7 +75,7 @@ export default function SupportScreen({ onOpenChat }) {
         </div>
       </div>
 
-      <div className="version">Тестовый стенд ENIGMA HACK</div>
+
     </div>
   );
 }
