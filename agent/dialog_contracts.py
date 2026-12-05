@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_serializer, model_validator
 
 if __package__:
     from .intent_classifier import Intent
@@ -41,6 +41,13 @@ class Slots(DialogModel):
     service_name: Mention | None
     step_result: Literal["helped", "not_helped", "accepted", "declined"] | None
     charge_month: Annotated[str, Field(pattern=r"^(?:current|(?:20[0-9]{2}-)?(?:0[1-9]|1[0-2]))$")] | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_slots(self, serialize):
+        data = serialize(self)
+        if self.charge_month is None:
+            data.pop("charge_month", None)
+        return data
 
 
 class TopicRequest(DialogModel):

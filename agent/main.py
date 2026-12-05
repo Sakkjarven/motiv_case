@@ -320,6 +320,13 @@ async def handle(msg: ChatIn, bearer: str):
             if details:
                 question += " Со слов абонента: " + details
             summary = "Проблема с мобильной сетью или звонками. " + _connection_facts(profile)
+        elif previous := next((item.content for item in reversed(msg.history) if item.role == "user"), ""):
+            if REFUND.search(normalized(previous)):
+                question = previous
+                summary = "Абонент просит уточнить возможность возврата платежа. " + summary
+            elif TRANSFER.search(normalized(previous)):
+                question = previous
+                summary = "Абонент просит уточнить возможность переноса номера. " + summary
         yield {"type": "handoff", "summary": summary,
                "question": _text(conversations.sanitize_replika(question), 500), "checked": checked, "intent": "operator_requested"}
         return
