@@ -61,6 +61,20 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other.boundary_text, BOUNDARY_TEXT)
         self.assertEqual((await classifier.classify("", topic="calls")).intents, (Intent.NO_CONNECTION,))
 
+    async def test_call_with_short_tones_is_a_support_request(self):
+        async def no_call(_):
+            self.fail("unexpected model call for an explicit dialing symptom")
+
+        classifier = IntentClassifier(no_call)
+        for text in (
+            "Когда на парковке жму вызов, короткое ту-ту и всё, а на улице было нормально.",
+            "Нажимаю вызов и сразу короткие гудки",
+        ):
+            with self.subTest(text=text):
+                result = await classifier.classify(text)
+                self.assertEqual(result.scope, Scope.MOTIV)
+                self.assertEqual(result.intents, (Intent.NO_CONNECTION,))
+
     async def test_unknown_intent_and_timeout_yield_safe_fallback(self):
         async def unknown(_):
             return Completion('{"scope":"motiv","intents":["refund_now"]}', "test", 0, None)
