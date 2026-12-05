@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 if __package__:
-    from .model_client import Completion, TokenUsage, complete
+    from .model_client import Completion, ModelError, TokenUsage, complete
 else:
-    from model_client import Completion, TokenUsage, complete
+    from model_client import Completion, ModelError, TokenUsage, complete
 
 
 class Scope(StrEnum):
@@ -69,7 +69,7 @@ SECRETS = re.compile(
     r"|(?<!\d)\d{10,}(?!\d)"
 )
 CODE = re.compile(r"(?i)\b(?:код|sms|смс|otp)\b")
-SHORT_NUMBER = re.compile(r"(?<!\d)\d{4,8}(?!\d)")
+SHORT_NUMBER = re.compile(r"(?<!\d)(?:(?:\d[ -]){3,7}\d|\d{2,4}[ -]\d{2,4}|\d{4,8})(?!\d)")
 FENCE = re.compile(r"\A\s*\x60{3}(?:json)?\s*(.*?)\s*\x60{3}\s*\Z", re.I | re.S)
 AMOUNT = re.compile(r"\b\d{1,8}(?:[.,]\d{1,2})?\s*(?:₽|руб\.?|рублей|рубля|р\.)", re.I)
 DATE = re.compile(r"\b(?:\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|\d{4}-\d{2}-\d{2}|вчера|сегодня|завтра)\b", re.I)
@@ -85,6 +85,7 @@ class Classification:
     boundary_text: str | None = None
     source: str = "local"
     model_attempted: bool = False
+    model_status: str | None = None
     model_name: str | None = None
     model_elapsed_ms: float | None = None
     usage: TokenUsage | None = None
@@ -130,6 +131,7 @@ def _parse(reply: Completion, text: str) -> Classification:
         boundary_text=BOUNDARY_TEXT if scope is Scope.OFF_TOPIC else None,
         source="llm",
         model_attempted=True,
+        model_status="ok",
         model_name=reply.model,
         model_elapsed_ms=reply.elapsed_ms,
         usage=reply.usage,
@@ -202,14 +204,17 @@ class IntentClassifier:
                 "text": text, "history": safe_history, "topic": topic if topic in (*selected, "other") else None,
             }, ensure_ascii=False)},
         ]
-        reply = None
         try:
             reply = await asyncio.wait_for(self._model(messages), timeout=self._timeout)
+        except TimeoutError:
+            return Classification(fallback, source="fallback", model_attempted=True, model_status="timeout")
+        except RuntimeError as exc:
+            status = exc.status if isinstance(exc, ModelError) else "provider_error"
+            return Classification(fallback, source="fallback", model_attempted=True, model_status=status)
+        try:
             return _parse(reply, text)
-        except (RuntimeError, TimeoutError, ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError):
             return Classification(
-                fallback, source="fallback", model_attempted=True,
-                model_name=reply.model if reply else None,
-                model_elapsed_ms=reply.elapsed_ms if reply else None,
-                usage=reply.usage if reply else None,
+                fallback, source="fallback", model_attempted=True, model_status="invalid_classification",
+                model_name=reply.model, model_elapsed_ms=reply.elapsed_ms, usage=reply.usage,
             )

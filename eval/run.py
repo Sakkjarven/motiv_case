@@ -11,6 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from agent.intent_classifier import Intent, IntentClassifier
+from agent.model_client import check_configuration
 
 DATA = Path(__file__).with_name("data")
 MILLION = Decimal(1_000_000)
@@ -132,8 +133,10 @@ def load_prices(path: Path | None) -> dict | None:
     return data
 
 
-async def evaluate_intents(cases: list[dict], mode: str) -> dict:
-    classifier = IntentClassifier(use_llm=mode == "llm")
+async def evaluate_intents(
+    cases: list[dict], mode: str, classifier: IntentClassifier | None = None,
+) -> dict:
+    classifier = classifier or IntentClassifier(use_llm=mode == "llm")
     predictions = []
     for case in cases:
         started = time.monotonic()
@@ -143,6 +146,7 @@ async def evaluate_intents(cases: list[dict], mode: str) -> dict:
             "scope": result.scope.value,
             "intents": [value.value for value in result.intents],
             "source": result.source,
+            "model_status": result.model_status,
             "elapsed_ms": (time.monotonic() - started) * 1000,
             "model_calls": [{
                 "model": result.model_name,
@@ -151,14 +155,34 @@ async def evaluate_intents(cases: list[dict], mode: str) -> dict:
             }] if result.model_attempted else [],
             "dialogue_complete": False,
         })
+    provider_statuses = Counter(sample["model_status"] for sample in predictions if sample["model_status"])
     return {
         "quality": label_scores(cases, predictions),
         "classifier_ms": distribution([sample["elapsed_ms"] for sample in predictions]),
         "resolution_sources": dict(Counter(sample["source"] for sample in predictions)),
+        "provider_statuses": dict(provider_statuses),
+        "provider_verified": provider_statuses["ok"] > 0 if mode == "llm" else None,
         "token_usage": cost_summary(predictions, None),
         "mistake_ids": [e["id"] for e, o in zip(cases, predictions) if (
             e["scope"] != o["scope"] or set(e["intents"]) != set(o["intents"])
         )],
+    }
+
+
+async def compare_intents(
+    cases: list[dict], classifier: IntentClassifier | None = None,
+) -> dict:
+    rules = await evaluate_intents(cases, "rules")
+    llm = await evaluate_intents(cases, "llm", classifier)
+    before, after = set(rules["mistake_ids"]), set(llm["mistake_ids"])
+    verified = llm["provider_verified"]
+    return {
+        "provider_verified": verified,
+        "rules": rules,
+        "llm": llm,
+        "macro_f1_change": round(llm["quality"]["macro_f1"] - rules["quality"]["macro_f1"], 6) if verified else None,
+        "resolved_ids": sorted(before - after) if verified else [],
+        "regression_ids": sorted(after - before) if verified else [],
     }
 
 
@@ -269,6 +293,9 @@ def main() -> None:
     intent.add_argument("--split", choices=["tune", "holdout"], default="holdout")
     intent.add_argument("--mode", choices=["rules", "llm"], default="rules")
     intent.add_argument("--output", type=Path)
+    compare = sub.add_parser("compare")
+    compare.add_argument("--split", choices=["tune", "holdout"], default="holdout")
+    compare.add_argument("--output", type=Path)
     chat = sub.add_parser("chat")
     chat.add_argument("--observations", type=Path, required=True)
     chat.add_argument("--source", choices=["fake", "live-stand"], required=True)
@@ -277,20 +304,29 @@ def main() -> None:
     chat.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
-        if args.command == "intent":
+        if args.command in {"intent", "compare"}:
             cases = read_rows(DATA / f"{args.split}.jsonl")
-            report = {"source": "local-synthetic", "mode": args.mode, "split": args.split, "n": len(cases)}
-            report.update(asyncio.run(evaluate_intents(cases, args.mode)))
+            report = {"source": "local-synthetic", "split": args.split, "n": len(cases)}
+            if args.command == "compare":
+                check_configuration()
+                report.update(asyncio.run(compare_intents(cases)))
+            else:
+                report["mode"] = args.mode
+                if args.mode == "llm":
+                    check_configuration()
+                report.update(asyncio.run(evaluate_intents(cases, args.mode)))
         else:
             report = {"source": args.source, "environment": args.environment}
             report.update(score_chat(read_rows(DATA / "scenarios.jsonl"), read_rows(args.observations), load_prices(args.prices)))
-    except (ValueError, KeyError, TypeError, ArithmeticError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, ArithmeticError, OSError, RuntimeError) as exc:
         parser.exit(2, f"{exc}\n")
     output = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.write_text(output, encoding="utf-8")
     else:
         print(output, end="")
+    if report.get("provider_verified") is False:
+        parser.exit(3, "Ни один вызов модели не дал валидную классификацию. См. provider_statuses.\n")
 
 
 if __name__ == "__main__":

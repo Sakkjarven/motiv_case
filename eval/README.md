@@ -22,9 +22,10 @@ python -m unittest discover -s eval/tests -v
 python -m eval.run intent --mode rules --split tune
 python -m eval.run intent --mode rules --split holdout --output baseline.json
 python -m eval.run intent --mode llm --split holdout --output model.json
+python -m eval.run compare --split holdout --output comparison.json
 ```
 
-Для `--mode llm` передать в окружение `LLM_BASE_URL`, `LLM_MODEL` и при необходимости `LLM_API_KEY`. CLI читает окружение процесса. Сохранять отчёт можно локально, в отчёте нет реплик, ключей или ответа провайдера.
+Для `--mode llm` передать в окружение `LLM_BASE_URL`, `LLM_MODEL` и при необходимости `LLM_API_KEY`. CLI читает окружение процесса. Команда `compare` прогоняет каждый пример в обоих режимах и записывает разницу Macro-F1, улучшенные случаи и регрессии. Статусы провайдера отделяют сетевую ошибку, таймаут и некорректную классификацию. Если модель ни разу не вернула валидное намерение или корректное уточнение, CLI сохраняет диагностический JSON и завершается с кодом 3. Отчёт не включает реплики, ключи или ответ провайдера.
 
 - `data/tune.jsonl` — 47 примеров для настройки.
 - `data/holdout.jsonl` — 54 отложенных синтетических примера, включая шумный ввод, две темы и продолжение из истории. Оба набора покрывают R01–R15 и имеют разные реплики.

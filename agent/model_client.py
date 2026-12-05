@@ -86,6 +86,19 @@ class Completion:
     usage: TokenUsage | None
 
 
+class ModelError(RuntimeError):
+    def __init__(self, status: str, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def check_configuration() -> None:
+    if not LLM_BASE_URL or not LLM_MODEL:
+        raise ModelError("not_configured", "Задайте LLM_BASE_URL и LLM_MODEL в окружении.")
+    if LLM_BASE_URL == GIGACHAT_BASE_URL and not LLM_API_KEY:
+        raise ModelError("not_configured", "Задайте ключ авторизации GigaChat в LLM_API_KEY.")
+
+
 def _usage(raw: object) -> TokenUsage | None:
     if not isinstance(raw, dict):
         return None
@@ -110,6 +123,7 @@ async def complete(messages: list[dict], *, timeout: float = 120, temperature: f
     usage = None
     model = LLM_MODEL
     try:
+        check_configuration()
         # A single deadline covers OAuth and a possible refresh plus retry.
         async with asyncio.timeout(timeout):
             data = await _request_completion(messages, timeout, temperature)
@@ -122,17 +136,21 @@ async def complete(messages: list[dict], *, timeout: float = 120, temperature: f
         usage = _usage(data.get("usage"))
         status = "ok"
         return Completion(reply or "", model, (time.monotonic() - started) * 1000, usage)
+    except ModelError as exc:
+        status = exc.status
+        raise
     except httpx.HTTPStatusError as exc:
         status = f"http_{exc.response.status_code}"
-        raise RuntimeError(f"Модель вернула HTTP {exc.response.status_code}.") from None
+        raise ModelError(status, f"Модель вернула HTTP {exc.response.status_code}.") from None
     except (TimeoutError, httpx.TimeoutException):
         status = "timeout"
-        raise RuntimeError("Модель не ответила до истечения срока запроса.") from None
+        raise ModelError(status, "Модель не ответила до истечения срока запроса.") from None
     except httpx.RequestError:
-        raise RuntimeError("Не удалось подключиться к сервису модели.") from None
+        status = "network_error"
+        raise ModelError(status, "Не удалось подключиться к сервису модели.") from None
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         status = "invalid_response"
-        raise RuntimeError("Сервис модели вернул некорректный ответ.") from None
+        raise ModelError(status, "Сервис модели вернул некорректный ответ.") from None
     finally:
         logger.info("llm_completion", extra={
             "llm_model": model,
@@ -145,11 +163,7 @@ async def complete(messages: list[dict], *, timeout: float = 120, temperature: f
 
 
 async def _request_completion(messages: list[dict], timeout: float, temperature: float) -> dict:
-    if not LLM_BASE_URL or not LLM_MODEL:
-        raise RuntimeError("Задайте LLM_BASE_URL и LLM_MODEL в .env")
     is_gigachat = LLM_BASE_URL == GIGACHAT_BASE_URL
-    if is_gigachat and not LLM_API_KEY:
-        raise RuntimeError("Задайте ключ авторизации GigaChat в LLM_API_KEY")
 
     payload = {"model": LLM_MODEL, "messages": messages, "temperature": temperature}
     async with httpx.AsyncClient(

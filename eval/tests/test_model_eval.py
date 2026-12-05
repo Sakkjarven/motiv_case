@@ -10,7 +10,7 @@ from agent import model_client
 from agent.intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
 from agent.model_client import Completion, TokenUsage
 from eval.probe import measure_turn
-from eval.run import cost_summary, label_scores, read_rows, DATA, score_chat
+from eval.run import compare_intents, cost_summary, label_scores, read_rows, DATA, score_chat
 
 
 class IntentTests(unittest.IsolatedAsyncioTestCase):
@@ -31,7 +31,7 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
             context = json.loads(messages[-1]["content"])
             self.assertEqual(len(context["history"]), 2)
             payload = messages[-1]["content"]
-            for value in ("trusted-token", "9991234567", "765432", "private-profile"):
+            for value in ("trusted-token", "9991234567", "765 432", "private-profile"):
                 self.assertNotIn(value, payload)
             return Completion(
                 '{"scope":"motiv","intents":["charge_date"],"amount":"99 ₽","date":"вчера"}',
@@ -42,7 +42,7 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
             [
                 {"role": "user", "content": "номер 9991234567"},
                 {"role": "assistant", "content": "private-profile"},
-                {"role": "user", "content": "Код SMS 765432"},
+                {"role": "user", "content": "Код SMS 765 432"},
             ],
         )
         self.assertEqual(result.intents, (Intent.CHARGE_DATE,))
@@ -68,18 +68,40 @@ class IntentTests(unittest.IsolatedAsyncioTestCase):
         async def slow(_):
             await asyncio.sleep(10)
 
-        for model in (unknown, slow):
+        for model, status in ((unknown, "invalid_classification"), (slow, "timeout")):
             with self.subTest(model=model.__name__):
                 result = await IntentClassifier(model, timeout=0.01).classify("Верните мне всё")
                 self.assertEqual(result.source, "fallback")
                 self.assertEqual(result.intents, ())
                 self.assertTrue(result.model_attempted)
+                self.assertEqual(result.model_status, status)
 
     async def test_mixed_intents_are_not_collapsed_to_one(self):
         async def predict(_):
             return Completion('{"scope":"motiv","intents":["internet_down","dispute_charge"]}', "test", 1, None)
         result = await IntentClassifier(predict).classify("Интернет не пашет, а почему списали деньги?")
         self.assertEqual(result.intents, (Intent.INTERNET_DOWN, Intent.DISPUTE_CHARGE))
+
+
+    async def test_comparison_distinguishes_valid_model_from_unavailable_provider(self):
+        cases = [{"id": "noise", "text": "Вышел во двор, сайты не открываются",
+                  "scope": "motiv", "intents": ["internet_down"]}]
+
+        async def predict(_):
+            return Completion('{"scope":"motiv","intents":["internet_down"]}', "test", 1, None)
+
+        async def offline(_):
+            raise model_client.ModelError("network_error", "offline")
+
+        working = await compare_intents(cases, IntentClassifier(predict))
+        self.assertTrue(working["provider_verified"])
+        self.assertEqual(working["resolved_ids"], ["noise"])
+        self.assertGreater(working["macro_f1_change"], 0)
+
+        broken = await compare_intents(cases, IntentClassifier(offline))
+        self.assertFalse(broken["provider_verified"])
+        self.assertIsNone(broken["macro_f1_change"])
+        self.assertEqual(broken["llm"]["provider_statuses"], {"network_error": 1})
 
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
