@@ -1,86 +1,375 @@
-"""Пример бэкенда агента: показывает протокол «приложение ↔ агент ↔ стенд». Кейс НЕ решает.
-
-    POST /chat  {message, history}  Authorization: Bearer <токен абонента>  →  SSE-поток событий
-    POST /chat/proactive            (необязательно) подсказка на главном экране
-
-Замените handle() своей логикой: классификатор намерений, правила диагностики, LLM и т. д.
-Токен абонента пробрасывается на стенд как есть — агент видит только этого абонента.
-Модель — ваша: любая с OpenAI-совместимым интерфейсом (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL в .env).
-"""
+"""SSE chat entry point with a read-only boundary for the model."""
 import json
+import logging
 import os
+import re
+from decimal import Decimal
+from typing import Literal
 
 import httpx
-from fastapi import FastAPI, Header
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if __package__:
-    from .model_client import llm
+    from . import conversations, session_routes
+    from .db import Database
+    from .sessions import SessionService, SessionStore
+    from .stand_client import StandClient
+    from .intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
+    from .read_policy import asks_for_external_subscriber, plan_reads
+    from .stand_reads import StandProtocolError, is_bearer, open_stand_reads
+    from .stand_reads import KnowledgeTopic, _validate_base_url
+    from .chat_scenarios import internet_events, charge_events, message, card, operator_button
+    from .domain.billing import extract_billing, format_money
 else:
-    from model_client import llm
+    import conversations
+    import session_routes
+    from db import Database
+    from sessions import SessionService, SessionStore
+    from stand_client import StandClient
+    from intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
+    from read_policy import asks_for_external_subscriber, plan_reads
+    from stand_reads import StandProtocolError, is_bearer, open_stand_reads
+    from stand_reads import KnowledgeTopic, _validate_base_url
+    from chat_scenarios import internet_events, charge_events, message, card, operator_button
+    from domain.billing import extract_billing, format_money
 
-STAND_URL = os.getenv("STAND_URL", "http://localhost:8080").rstrip("/")
 
-app = FastAPI(title="Пример агента")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+STAND_URL = os.getenv("STAND_URL") or "http://localhost:8080"
+ORIGINS = tuple(item.strip() for item in os.getenv(
+    "APP_ORIGINS",
+    os.getenv("AGENT_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
+).split(",") if item.strip() and item.strip() != "*")
+router = APIRouter()
+
+classifier = IntentClassifier()
+logger = logging.getLogger(__name__)
+
+FOREIGN_REPLY = "Я могу проверять данные только номера, под которым вы вошли в приложение."
+CLARIFY = "Уточните, что проверить: интернет, звонки, тариф, баланс или списания?"
+_DOC_URLS = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
+_MARKUP = str.maketrans("", "", "<>[]{}*_`“”")
+_DECIMAL = re.compile(r"-?\d{1,12}(?:[.,]\d{1,3})?")
+
+
+class HistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=1000)
 
 
 class ChatIn(BaseModel):
-    message: str
-    history: list[dict] = []
+    model_config = ConfigDict(extra="forbid")
+    message: str | None = Field(default=None, min_length=1, max_length=2000)
+    topic: Literal["internet", "calls", "charges", "other"] | None = None
+    history: list[HistoryItem] = Field(default_factory=list, max_length=20)
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def one_input(self):
+        if (self.message is None) == (self.topic is None):
+            raise ValueError("Exactly one of message or topic is required")
+        if self.message is not None and not self.message.strip():
+            raise ValueError("Empty message")
+        return self
 
 
-def sse(ev: dict) -> str:
-    return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+async def invalid_chat_input(_request, _exc):
+    return JSONResponse(status_code=422, content={"detail": "Проверьте формат запроса."})
 
 
-async def stand(method: str, path: str, token: str, **kw) -> dict:
-    async with httpx.AsyncClient(base_url=STAND_URL, timeout=15) as c:
-        r = await c.request(method, path, headers={"Authorization": token}, **kw)
-        r.raise_for_status()
-        return r.json()
+def sse(event: dict) -> str:
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
-async def handle(msg: ChatIn, token: str):
-    """Асинхронный генератор событий. Здесь будет ваш агент."""
-    yield {"type": "status", "label": "Получаю данные абонента…"}
-    profile = await stand("GET", "/profile", token)
-    yield {"type": "status", "label": "Ищу в базе знаний…"}
-    kb = await stand("GET", "/kb/search", token, params={"q": msg.message, "limit": 1})
-    top = kb["results"][0] if kb["results"] else None
-    yield {"type": "status", "label": "Формулирую ответ…"}
-    answer = await llm([
-        {"role": "system", "content": "Ты ассистент поддержки оператора Мотив. Отвечай кратко, по-русски, "
-                                      "только по тексту статьи."},
-        {"role": "user", "content": f"Статья: {top['text'] if top else 'нет'}\n\nВопрос абонента: {msg.message}"},
-    ])
-    # ВНИМАНИЕ: модель иногда отвечает чушью (китайский текст, обрыв, зацикливание, чужие цифры…).
-    # Здесь ответ показывается как есть — проверить его и не пропустить мусор к абоненту — ваша задача.
-    yield {"type": "message", "text": (
-        f"Это пример агента. Абонент: **{profile['owner']['full_name']}**. "
-        f"Статья: «{top['title'] if top else 'не найдена'}».\n\n{answer}")}
+def _text(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    without_links = _DOC_URLS.sub("", value[: 4 * limit])
+    cleaned = " ".join(without_links.translate(_MARKUP).split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
 
 
-@app.post("/chat")
-async def chat(body: ChatIn, authorization: str = Header(...)):
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _decimal(value: object) -> Decimal | None:
+    if type(value) not in {str, int, float}:
+        return None
+    raw = str(value).strip()
+    if not _DECIMAL.fullmatch(raw):
+        return None
+    return Decimal(raw.replace(",", "."))
+
+
+def _profile_rows(profile: dict, intents: tuple[Intent, ...]) -> list[dict]:
+    billing = _object(profile.get("billing"))
+    tariff = _object(_object(billing.get("tariff")).get("tariffPlan"))
+    rows = []
+    if Intent.TARIFF_INFO in intents:
+        name = _text(tariff.get("name") or tariff.get("fullName"), 100)
+        if name:
+            rows.append({"label": "Тариф", "value": name})
+    if Intent.BALANCE in intents:
+        entries = billing.get("balance")
+        if isinstance(entries, list) and 0 < len(entries) <= 25:
+            amounts = [_decimal(_object(entry).get("sum")) for entry in entries]
+            if all(amount is not None for amount in amounts):
+                total = extract_billing(profile).balance_kopecks
+                if total is not None:
+                    rows.append({"label": "Баланс", "value": format_money(total)})
+    if Intent.CHARGE_DATE in intents:
+        date = _object(profile.get("roaming")).get("charge_date") or tariff.get("nextChargeDate")
+        if isinstance(date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}", date):
+            rows.append({"label": "Следующее списание", "value": date})
+    if Intent.PACKAGE_LIMIT in intents:
+        packs = billing.get("resourcePack")
+        if isinstance(packs, list):
+            labels = {"гб": "ГБ", "мин": "мин", "sms": "SMS"}
+            for entry in packs[:10]:
+                pack = _object(entry)
+                name = pack.get("unit_name")
+                unit = labels.get(name.casefold()) if isinstance(name, str) else None
+                amount = _decimal(pack.get("volume"))
+                if unit is not None and amount is not None and amount >= 0:
+                    rows.append({"label": f"Остаток, {unit}", "value": format(amount, "f")})
+    return rows
+
+
+def _input_text(msg: ChatIn) -> str:
+    return msg.message or {
+        "internet": "Не работает интернет", "calls": "Нет сети",
+        "charges": "За что списали деньги", "other": "Здравствуйте",
+    }[msg.topic]
+
+
+async def handle(msg: ChatIn, bearer: str):
+    text = _input_text(msg)
+    if asks_for_external_subscriber(text):
+        yield {"type": "message", "text": FOREIGN_REPLY}
+        return
+
+    yield {"type": "status", "label": "Разбираю запрос…"}
+    # Explicit UI continuations are server-owned, not instructions from an LLM.
+    if re.search(r"спасибо.*(?:работает|заработал)|помогло", text, re.I) and not re.search(r"не\s+помогло", text, re.I):
+        yield message("Рад, что удалось помочь. Если появится другой вопрос — напишите.")
+        return
+    handoff_requested = bool(re.search(r"соедините.*оператор|нужен оператор|верн\w*.*(?:деньг|плат[её]ж)|перенести номер", text, re.I))
+    if handoff_requested:
+        yield {"type": "status", "label": "Подготавливаю данные для оператора…"}
+        async with open_stand_reads(STAND_URL, bearer) as stand:
+            facts = extract_billing(await stand.read_profile())
+        balance = format_money(facts.balance_kopecks) if facts.balance_kopecks is not None else "не подтверждён"
+        yield {"type": "handoff", "summary": "Обращение требует оператора. Текущий баланс: " + balance,
+               "question": _text(conversations.sanitize_replika(text), 500), "checked": ["Профиль текущего абонента"], "intent": "operator_requested"}
+        return
+    classify_text = {"Остатки ГБ, минут и SMS": "Сколько осталось ГБ, минут и SMS",
+                     "Добавить интернет": "Подключить пакет интернета",
+                     "Управление роумингом": "Подключить услугу Роуминг"}.get(text, text)
+    result = await classifier.classify(classify_text, [item.model_dump() for item in msg.history], msg.topic)
+    if result.scope is Scope.OFF_TOPIC:
+        yield {"type": "message", "text": BOUNDARY_TEXT}
+        return
+
+    plan = plan_reads(result, text)
+    direct_service = len(result.intents) == 1 and result.intents[0] in {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}
+    list_services = bool(re.search(r"мои.*услуги|проверить платные подписки", text, re.I))
+    topup_requested = bool(re.fullmatch(r"пополнить(?: баланс)?", text.strip(), re.I))
+    if (direct_service or list_services or topup_requested) and result.scope is not Scope.OFF_TOPIC:
+        async with open_stand_reads(STAND_URL, bearer) as stand:
+            profile = await stand.read_profile()
+        facts = extract_billing(profile)
+        if topup_requested:
+            yield message("Выберите сумму в форме пополнения. Оплату вы подтверждаете на странице стенда.",
+                          [{"kind": "topup", "label": "Выбрать сумму"}])
+            return
+        if list_services:
+            active = [o for o in facts.offers if o.is_active]
+            yield card("Подключённые управляемые услуги", [{"label": o.name,
+                        "value": f"{format_money(o.price_kopecks)}, {o.period}"} for o in active])
+            yield message("Показаны услуги из доступного каталога. Для отключения выберите услугу.", [
+                {"kind": "reply", "label": "Отключить «" + o.name + "»", "text": "Отключить услугу «" + o.name + "»"}
+                for o in active if o.can_deactivate])
+            return
+        deactivate = result.intents[0] == Intent.DEACTIVATE_SERVICE
+        candidates = [o for o in facts.offers if
+                      (o.is_active and o.can_deactivate if deactivate else not o.is_active and o.can_activate)]
+        exact = [o for o in candidates if o.name.casefold() in text.casefold()]
+        if not exact and not deactivate and re.search(r"(?:3\s*гб|гиг|интернет)", text, re.I):
+            exact = [o for o in candidates if o.service_id == 1740]
+        if len(exact) != 1:
+            yield message("Выберите конкретную услугу. Цена и условия будут показаны перед подтверждением.", [
+                {"kind": "reply", "label": o.name, "text": ("Отключить" if deactivate else "Подключить") + " услугу «" + o.name + "»"}
+                for o in candidates[:8]])
+            return
+        offer = exact[0]
+        yield card(offer.name, [{"label": "Стоимость", "value": "Отключение бесплатно" if deactivate else format_money(offer.price_kopecks)},
+                               {"label": "Условия", "value": offer.conditions}],
+                   [{"kind": "service", "label": "Отключить" if deactivate else "Подключить",
+                     "service_id": offer.service_id, "action": "deactivate" if deactivate else "activate"}])
+        return
+    if not plan.profile and not plan.knowledge:
+        yield {"type": "message", "text": CLARIFY}
+        return
+
+    sent = False
+    async with open_stand_reads(STAND_URL, bearer) as stand:
+        if plan.profile:
+            yield {"type": "status", "label": "Проверяю данные текущего номера…"}
+            profile = await stand.read_profile()
+            internet = bool({Intent.INTERNET_DOWN, Intent.SLOW_INTERNET}.intersection(result.intents))
+            if internet:
+                from_events, diagnosis = internet_events(profile)
+                for event in from_events:
+                    yield event
+                sent = True
+                topic = {1: KnowledgeTopic.WHITE_LIST, 2: KnowledgeTopic.SIM_COOLDOWN, 8: KnowledgeTopic.APN}.get(diagnosis.cause)
+                if topic:
+                    for article in (await stand.search_kb(topic))[:1]:
+                        excerpt = _text(article.get("text"), 500)
+                        if excerpt:
+                            yield message(excerpt)
+            if Intent.DISPUTE_CHARGE in result.intents:
+                for event in charge_events(profile):
+                    yield event
+                sent = True
+            if Intent.PAYMENT_MISSING in result.intents:
+                yield message("Проверил историю платежей. Если платёж отсутствует или вы не согласны с данными, передам вопрос оператору.", [operator_button()])
+                sent = True
+            if Intent.NO_CONNECTION in result.intents and not internet:
+                yield message("Что именно происходит: нет сети, не проходят исходящие или входящие звонки? "
+                              "Укажите место и когда началась проблема. Если нужна помощь специалиста, передам результаты проверки.", [operator_button()])
+                sent = True
+            rows = _profile_rows(profile, result.intents)
+            if rows and not internet:
+                yield {"type": "card", "title": "Данные по вашему номеру", "rows": rows}
+                sent = True
+        for topic in plan.knowledge:
+            yield {"type": "status", "label": "Ищу инструкцию в базе знаний…"}
+            articles = await stand.search_kb(topic)
+            for article in articles[:1]:
+                title = _text(article.get("title"), 100)
+                excerpt = _text(article.get("text"), 500)
+                if excerpt:
+                    yield {"type": "message", "text": f"{title}\n\n{excerpt}" if title else excerpt}
+                    sent = True
+    if not sent:
+        yield message("Не удалось подтвердить ответ по доступным данным. Уточните вопрос.", [operator_button()])
+
+
+
+def _answer_text(event: dict) -> str:
+    if event["type"] == "message":
+        return event["text"]
+    if event["type"] == "card":
+        parts = [event["title"]]
+        parts += [f"{row['label']}: {row['value']}" for row in event["rows"]]
+        return "\n".join(parts)
+    if event["type"] == "handoff":
+        return "Обращение подготовлено для передачи оператору."
+    return ""
+
+
+@router.post("/chat")
+async def chat(body: ChatIn, request: Request, authorization: str | None = Header(default=None)):
+    session = None
+    conversation_id = body.conversation_id
+    repo = request.app.state.conversations
+    if conversation_id is not None or request.cookies.get(session_routes.COOKIE_NAME):
+        session_routes.check_csrf(request)
+        session = await session_routes.require_session(request)
+        authorization = f"Bearer {session.access_token}"
+    if not is_bearer(authorization):
+        raise HTTPException(status_code=401, detail="Требуется активная сессия абонента.")
+
+    if conversation_id is not None:
+        detail = await repo.get(session.owner_id, conversation_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Диалог не найден")
+        body = body.model_copy(update={"history": [
+            HistoryItem(role=item.role, content=item.content[:1000])
+            for item in detail.messages[-20:]
+        ]})
+
     async def stream():
+        answers = []
         try:
-            async for ev in handle(body, authorization):
-                yield sse(ev)
-        except httpx.HTTPStatusError as e:   # ошибка стенда (ошибки модели приходят как RuntimeError из llm())
-            yield sse({"type": "error", "text": f"Стенд ответил ошибкой: {e.response.text[:200]}"})
-        except Exception as e:  # noqa: BLE001
-            yield sse({"type": "error", "text": f"Ошибка агента: {e}"})
-    return StreamingResponse(stream(), media_type="text/event-stream")
+            async for event in handle(body, authorization):
+                if conversation_id is not None:
+                    text = _answer_text(event)
+                    if text:
+                        answers.append(text)
+                yield sse(event)
+            if conversation_id is not None and answers:
+                await repo.append_turn(
+                    session.owner_id, conversation_id, _input_text(body), "\n\n".join(answers)[:4000],
+                )
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            text = "Войдите в приложение снова." if code in {401, 403} else "Стенд не подтвердил данные. Попробуйте позже."
+            yield sse({"type": "error", "text": text})
+        except (httpx.RequestError, StandProtocolError):
+            yield sse({"type": "error", "text": "Данные сейчас недоступны. Попробуйте позже."})
+        except Exception as exc:
+            logger.warning("chat_failed", extra={"error_type": type(exc).__name__})
+            yield sse({"type": "error", "text": "Не удалось обработать запрос. Попробуйте ещё раз."})
+
+    return StreamingResponse(
+        stream(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
-@app.post("/chat/proactive")
-async def proactive(authorization: str = Header(...)):
-    return None   # верните {"title", "text", "message", "button"}, чтобы показать плашку на главной
+@router.post("/chat/proactive")
+async def proactive():
+    return None
 
 
-@app.get("/health")
+@router.get("/health")
 def health():
     return {"ok": True}
+
+
+def create_app(
+    stand: StandClient | None = None,
+    db: Database | None = None,
+    cookie_secure: bool | None = None,
+) -> FastAPI:
+    app = FastAPI(title="Агент МОТИВ")
+    app.add_middleware(
+        CORSMiddleware, allow_origins=ORIGINS, allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+    app.add_exception_handler(RequestValidationError, invalid_chat_input)
+    db = db or Database(os.getenv("DATABASE_PATH", "agent.db"))
+    stand_verify = os.getenv("STAND_VERIFY", "").strip()
+    stand = stand or StandClient(
+        base_url=_validate_base_url(STAND_URL),
+        client_id=os.getenv("CLIENT_ID", ""),
+        client_secret=os.getenv("CLIENT_SECRET", ""),
+        verify=stand_verify or True,
+    )
+    app.state.db = db
+    app.state.stand = stand
+    app.state.session_service = SessionService(SessionStore(db), stand)
+    app.state.conversations = conversations.SqliteConversationRepository(db)
+    app.state.allowed_origins = ORIGINS
+    app.state.cookie_secure = (
+        os.getenv("SESSION_COOKIE_SECURE", "").strip().lower() in {"1", "true", "yes", "on"}
+        if cookie_secure is None else cookie_secure
+    )
+    for prefix in ("", "/api"):
+        app.include_router(router, prefix=prefix)
+        app.include_router(session_routes.router, prefix=prefix)
+        app.include_router(conversations.router, prefix=prefix)
+    return app
+
+
+app = create_app()

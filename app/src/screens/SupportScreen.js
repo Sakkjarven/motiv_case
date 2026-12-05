@@ -14,17 +14,17 @@ export default function SupportScreen({ onOpenChat }) {
         <img className="qna-sticker" src={`${process.env.PUBLIC_URL}/qna-sticker.png`} alt="" />
       </div>
 
-      <div className="row" style={{ cursor: 'pointer' }} onClick={onOpenChat}>
-        <div className="row-ic">
+      <button type="button" className="row support-chat-entry" onClick={onOpenChat}>
+        <span className="row-ic">
           <svg viewBox="0 0 24 24" fill="none" stroke="#f37021" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
             <path d="M4.5 6h15v9.5h-9.5l-3 2.8v-2.8h-2.5z" />
           </svg>
-        </div>
-        <div>
-          <div className="row-tt">Чат с ассистентом</div>
-          <div className="row-sub">Ответы на вопросы по сервисам и услугам Мотив</div>
-        </div>
-      </div>
+        </span>
+        <span>
+          <strong className="row-tt">Чат с ассистентом</strong>
+          <span className="row-sub">Ответы на вопросы по сервисам и услугам Мотив</span>
+        </span>
+      </button>
 
       <div className="row">
         <div className="row-ic">

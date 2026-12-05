@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getProfile, checkService, confirmService, phoneUrl } from '../stand';
 
 // Подтверждение действия с услугой: цена и условия → нажатие абонента → SMS-код → готово.
@@ -11,56 +11,78 @@ export default function ServiceSheet({ button, onDone, onClose }) {
   const [query, setQuery] = useState(null);
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
+  const pending = useRef(false);
 
   useEffect(() => {
-    getProfile()
+    const request = new AbortController();
+    getProfile(request.signal)
       .then((p) => {
-        const it = (p.available_services || []).find((s) => s.id === Number(button.service_id));
-        if (!it) {
+        if (request.signal.aborted) return;
+        const it = (p.available_services || []).find((s) => Number(s.id) === Number(button.service_id));
+        const operation = button.action === 'auto' ? (it?.is_active ? 'deactivate' : 'activate') : button.action;
+        const allowed = operation === 'deactivate' ? it?.can_deactivate : operation === 'activate' && it?.can_activate;
+        if (!allowed) {
           setError('Эта услуга не подключается и не отключается самостоятельно.');
         } else {
           setItem(it);
-          if (button.action === 'auto') setAction(it.is_active ? 'deactivate' : 'activate');
+          setAction(operation);
         }
         setStep('confirm');
       })
-      .catch((e) => { setError(e.message); setStep('confirm'); });
+      .catch((e) => {
+        if (request.signal.aborted || e.name === 'AbortError') return;
+        setError(e.message);
+        setStep('confirm');
+      });
+    return () => request.abort();
   }, [button]);
 
   const verb = action === 'deactivate' ? 'Отключить' : 'Подключить';
+  const busy = step === 'sending' || step === 'confirming';
 
   const send = async () => {
+    if (!item || pending.current || step !== 'confirm') return;
+    pending.current = true;
     setError('');
     setStep('sending');
     try {
       const r = await checkService(item.id, action);
+      if (typeof r?.query_id !== 'string' || !r.query_id) throw new Error('Стенд не вернул запрос для подтверждения.');
       setQuery(r);
       setCode('');
       setStep('code');
     } catch (e) {
       const extra = e.body && e.body.required_rub ? ` Нужно ${e.body.required_rub} ₽, на балансе ${e.body.balance_rub} ₽.` : '';
-      setError(e.message + extra);
+      if (e.name !== 'AbortError') setError(e.message + extra);
       setStep('confirm');
+    } finally {
+      pending.current = false;
     }
   };
 
   const confirm = async () => {
+    if (!query || !/^\d{6}$/.test(code) || pending.current || step !== 'code') return;
+    pending.current = true;
     setError('');
     setStep('confirming');
     try {
       const r = await confirmService(query.query_id, code.trim());
+      if (r?.ok !== true) throw new Error('Стенд не подтвердил изменение услуги.');
+      setCode('');
       onDone(r);
     } catch (e) {
-      setError(e.message);
+      if (e.name !== 'AbortError') setError(e.message);
       // Код истёк, попытки кончились, запрос не найден — нужен новый код.
       setStep([10210, 10211, 10212].includes(e.code) ? 'confirm' : 'code');
+    } finally {
+      pending.current = false;
     }
   };
 
   const price = item && (item.price_rub ? `${item.price_rub} ₽, ${item.period}` : 'бесплатно');
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div className="sheet-backdrop" onClick={busy ? undefined : onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         {step === 'loading' && <div className="typing"><span /><span /><span /></div>}
 
@@ -81,7 +103,7 @@ export default function ServiceSheet({ button, onDone, onClose }) {
                   {step === 'sending' ? 'Отправляем код…' : verb}
                 </button>
               )}
-              <button className="btn-ghost" onClick={onClose}>Отмена</button>
+              <button className="btn-ghost" disabled={busy} onClick={onClose}>Отмена</button>
             </div>
           </>
         )}
@@ -94,14 +116,14 @@ export default function ServiceSheet({ button, onDone, onClose }) {
               <a href={phoneUrl()} target="_blank" rel="noopener noreferrer">телефон абонента</a>.
             </div>
             <input className="code-input" value={code} autoFocus inputMode="numeric" maxLength={6}
-              placeholder="••••••" onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-              onKeyDown={(e) => e.key === 'Enter' && code.length === 6 && confirm()} />
+              placeholder="••••••" autoComplete="off" disabled={busy} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              onKeyDown={(e) => e.key === 'Enter' && confirm()} />
             {error && <div className="form-err">{error}</div>}
             <div className="sheet-btns">
               <button className="btn-fill" disabled={code.length !== 6 || step === 'confirming'} onClick={confirm}>
                 {step === 'confirming' ? 'Проверяем…' : 'Подтвердить'}
               </button>
-              <button className="btn-ghost" onClick={onClose}>Отмена</button>
+              <button className="btn-ghost" disabled={busy} onClick={onClose}>Отмена</button>
             </div>
           </>
         )}
