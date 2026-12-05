@@ -1,0 +1,5 @@
+# Зависимости для локального прогона тестов агента (не входят в Docker-образ):
+#   python -m pip install -r requirements-dev.txt
+#   python -m pytest agent/tests -q
+pytest==9.1.1
+pytest-asyncio==1.5.0

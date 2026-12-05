@@ -16,8 +16,21 @@ services:
     build: ./agent
     environment:
       STAND_URL: ${STAND_URL}
+      # Basic-доступ сайта стенда (общий для команд) — вида user:password
+      STAND_SITE_AUTH: ${STAND_SITE_AUTH:-}
+      # TeamBasic команды: только на сервере, в браузерную сборку не попадает
+      CLIENT_ID: ${CLIENT_ID:-}
+      CLIENT_SECRET: ${CLIENT_SECRET:-}
       # Ваша модель (организаторы модель не выдают) — задаётся в .env
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      # SQLite с сессиями и диалогами (том переживает перезапуск)
+      DATABASE_PATH: /data/agent.db
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-}
+    volumes:
+      - agent-data:/data
     ports: ["8000:8000"]
+
+volumes:
+  agent-data:
