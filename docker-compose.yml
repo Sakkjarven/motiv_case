@@ -21,6 +21,7 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      CHAT_DIALOG_V2: ${CHAT_DIALOG_V2:-0}
       APP_ORIGINS: ${APP_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-0}
       DATABASE_PATH: /data/agent.db

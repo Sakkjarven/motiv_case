@@ -25,6 +25,11 @@ if __package__:
     from .stand_reads import KnowledgeTopic, _validate_base_url
     from .chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from .domain.billing import extract_billing, format_money
+    from .dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from .dialog_turn import (
+        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+    )
+    from .model_client import complete
 else:
     import conversations
     import session_routes
@@ -38,6 +43,11 @@ else:
     from stand_reads import KnowledgeTopic, _validate_base_url
     from chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from domain.billing import extract_billing, format_money
+    from dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from dialog_turn import (
+        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+    )
+    from model_client import complete
 
 
 STAND_URL = os.getenv("STAND_URL") or "http://localhost:8080"
@@ -412,6 +422,61 @@ def _answer_text(event: dict) -> str:
     return ""
 
 
+def _production_dialog_ports() -> DialogPorts:
+    if __package__:
+        from .answer_composer import compose_answer
+        from .chat_evidence import collect_evidence
+    else:
+        from answer_composer import compose_answer
+        from chat_evidence import collect_evidence
+    return DialogPorts(model=complete, collect_evidence=collect_evidence, compose_answer=compose_answer)
+
+
+async def _dialog_stream(body, request, authorization, session, context, response_id):
+    yield sse({"type": "status", "label": "Разбираю запрос"})
+    context = clean_context(context)
+    conversation_id = body.conversation_id
+    raw_text = _input_text(body)
+    if asks_for_external_subscriber(raw_text):
+        user_text = "Запрос о данных другого номера."
+        result = DialogResult(
+            [message(FOREIGN_REPLY, outcome="off_topic")],
+            context.model_copy(update={"revision": context.revision + 1, "pending": None}), "off_topic",
+        )
+    else:
+        user_text = clean_turn_text(raw_text, context)
+        turn = TurnInput(text=user_text, menu_topic=body.topic, context=context)
+        ports = request.app.state.dialog_ports or _production_dialog_ports()
+        result = await run_turn(
+            turn, ports=ports,
+            open_reads=lambda: open_stand_reads(STAND_URL, authorization),
+            trusted_context=conversation_id is not None,
+            authenticated_session=session is not None,
+        )
+
+    if conversation_id is not None:
+        answer = clean_saved_answer("\n\n".join(filter(None, map(_answer_text, result.events))))
+        history = [*context.history, ContextMessage(role="user", content=user_text[:500])]
+        if assistant := clean_history_message("assistant", answer, user_text):
+            history.append(assistant)
+        updated = result.context.model_copy(update={"history": history[-8:]})
+        command = SaveTurn(
+            owner_id=session.owner_id, conversation_id=conversation_id, revision=context.revision,
+            user_text=user_text, assistant_text=answer, response_id=response_id,
+            outcome=result.outcome, context=clean_context(updated),
+        )
+        if not await request.app.state.conversations.append_dialog_turn(command):
+            yield sse({"type": "error", "text": "Диалог уже изменился. Отправьте сообщение ещё раз."})
+            return
+
+    for event in result.events:
+        yield sse(event)
+    if conversation_id is not None:
+        yield sse({"type": "completion", "response_id": response_id,
+                   "conversation_id": conversation_id, "outcome": result.outcome,
+                   "feedback_eligible": result.outcome == "answered"})
+
+
 @router.post("/chat")
 async def chat(body: ChatIn, request: Request, authorization: str | None = Header(default=None)):
     session = None
@@ -424,7 +489,26 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
     if not is_bearer(authorization):
         raise HTTPException(status_code=401, detail="Требуется активная сессия абонента.")
 
-    if conversation_id is not None:
+    context = None
+    if request.app.state.dialog_v2:
+        if conversation_id is not None:
+            load_context = getattr(repo, "load_context", None)
+            if load_context is None:
+                raise HTTPException(status_code=503, detail="Новый режим чата пока недоступен.")
+            context = await load_context(session.owner_id, conversation_id)
+            if context is None:
+                raise HTTPException(status_code=404, detail="Диалог не найден")
+        else:
+            history = []
+            # Mask full client messages before imposing the model's shorter history limit.
+            raw_history = body.history[-9:]
+            for index in range(max(0, len(raw_history) - 8), len(raw_history)):
+                item = raw_history[index]
+                previous = raw_history[index - 1].content if index else ""
+                if cleaned := clean_history_message(item.role, item.content, previous):
+                    history.append(cleaned)
+            context = TurnContext(history=history)
+    elif conversation_id is not None:
         detail = await repo.get(session.owner_id, conversation_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Диалог не найден")
@@ -438,6 +522,10 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
         response_id = secrets.token_hex(16)
         outcome = "answered"
         try:
+            if context is not None:
+                async for event in _dialog_stream(body, request, authorization, session, context, response_id):
+                    yield event
+                return
             async for event in handle(body, authorization):
                 if event["type"] in {"handoff", "error"}:
                     outcome = event["type"]
@@ -488,6 +576,8 @@ def create_app(
     stand: StandClient | None = None,
     db: Database | None = None,
     cookie_secure: bool | None = None,
+    *,
+    dialog_ports: DialogPorts | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Агент МОТИВ")
     app.add_middleware(
@@ -509,6 +599,8 @@ def create_app(
     app.state.session_service = SessionService(SessionStore(db), stand)
     app.state.conversations = conversations.SqliteConversationRepository(db)
     app.state.feedback = feedback.SqliteFeedbackRepository(db)
+    app.state.dialog_ports = dialog_ports
+    app.state.dialog_v2 = dialog_ports is not None or os.getenv("CHAT_DIALOG_V2") == "1"
     app.state.allowed_origins = ORIGINS
     app.state.cookie_secure = (
         os.getenv("SESSION_COOKIE_SECURE", "").strip().lower() in {"1", "true", "yes", "on"}
