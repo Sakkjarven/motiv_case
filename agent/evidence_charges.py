@@ -11,12 +11,12 @@ from typing import Any
 
 if __package__:
     from .chat_scenarios import card
-    from .dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest
+    from .dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest, TurnContext
     from .domain.billing import extract_billing, format_money, kopecks
     from .redaction import sanitize_replika
 else:
     from chat_scenarios import card
-    from dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest
+    from dialog_contracts import Check, EvidenceBundle, Fact, TopicRequest, TurnContext
     from domain.billing import extract_billing, format_money, kopecks
     from redaction import sanitize_replika
 
@@ -46,6 +46,7 @@ class _Charge:
     amount: int
     label: str
     deactivate_id: int | None
+    service_id: int | None
 
 
 def _stamp(value: Any) -> datetime | None:
@@ -78,7 +79,7 @@ def _stand_id(row: Mapping[str, Any]) -> str | None:
 
 def _read_charges(
     profile: Mapping[str, Any], details: Mapping[str, Any], operations: list, now: datetime,
-) -> tuple[list[_Charge], list[tuple[datetime | None, int]]]:
+) -> tuple[list[_Charge], list[tuple[datetime | None, int, int | None]]]:
     raw_categories = details.get("categories")
     categories = {
         row["id"]: _name(row.get("name")) for row in raw_categories
@@ -90,13 +91,14 @@ def _read_charges(
     charges = []
     uncertain = []
     if details.get("complete") is False or details.get("has_more") is True:
-        uncertain.append((None, -1))
+        uncertain.append((None, -1, None))
     for position, row in enumerate(operations):
         if not isinstance(row, Mapping):
-            uncertain.append((None, position))
+            uncertain.append((None, position, None))
             continue
         kind = _token(row.get("type"))
         direction = _token(row.get("direction"))
+        service_id = row.get("service_id") if type(row.get("service_id")) is int else None
         amount = kopecks(row.get("price"))
         # In the stand, posted fee, call and SMS expenses have positive costs.
         # A paid incoming call in roaming can still be a debit.
@@ -107,11 +109,10 @@ def _read_charges(
         if stamp is not None and stamp > now:
             continue
         if stamp is None or amount is None or (kind not in _EXPENSE_TYPES and direction != "debit"):
-            uncertain.append((stamp, position))
+            uncertain.append((stamp, position, service_id))
             continue
 
-        service_id = row.get("service_id")
-        offer = offers.get(service_id) if type(service_id) is int else None
+        offer = offers.get(service_id)
         category_id = row.get("category_id")
         label = _EXPENSE_TYPES.get(kind, "Списание")
         if kind == "fee" and type(category_id) is int:
@@ -133,7 +134,7 @@ def _read_charges(
         deactivate_id = None
         if offer and offer.service_id <= 2**53 - 1 and offer.is_active and offer.can_deactivate:
             deactivate_id = offer.service_id
-        charges.append(_Charge(ref, stamp, position, amount, label, deactivate_id))
+        charges.append(_Charge(ref, stamp, position, amount, label, deactivate_id, service_id))
     # Python's stable sort keeps the source row order for equal timestamps.
     charges.sort(key=lambda charge: charge.stamp, reverse=True)
     return charges, uncertain
@@ -158,6 +159,7 @@ def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: dateti
 
 def collect_charge_evidence(
     profile: Mapping[str, Any] | None, requests: Sequence[TopicRequest], now: datetime,
+    context: TurnContext | None = None,
 ) -> EvidenceBundle:
     if not requests:
         return EvidenceBundle()
@@ -174,14 +176,26 @@ def collect_charge_evidence(
         day, ordinal = request.slots.day, request.slots.charge_ordinal
         ref = request.refers_to
         ref = ref if not day and not ordinal and ref and _OPERATION_REF.fullmatch(ref) else None
-        selectors[(day, ordinal or (None if day or ref else "last"), ref)] = None
+        paid = request.slots.charge_scope == "paid_subscriptions"
+        prior = _prior_subscription_ids(context, request) if paid else frozenset()
+        selectors[(day, ordinal or (None if day or ref else "last"), ref, paid, prior)] = None
     bundle = EvidenceBundle()
     shown: set[int] = set()
     reported_days: set[str] = set()
-    for day, ordinal, ref in selectors:
-        suffix = "_".join(part for part in (day, ordinal, ref) if part)
+    for day, ordinal, ref, paid, prior in selectors:
+        suffix = "_".join(part for part in (day, ordinal, ref, "subscriptions" if paid else None) if part)
         target = local_now.date() - timedelta(days=int(day == "yesterday")) if day else None
         period = f" за {target:%d.%m.%Y}" if target else ""
+        category = "Списания за платные подписки" if paid else "Платные списания"
+        paid_ids = None
+        catalog_incomplete = False
+        if paid:
+            offers = extract_billing(profile).offers
+            paid_ids = prior or {offer.service_id for offer in offers if offer.is_active and offer.is_paid_subscription}
+            raw_offers = profile.get("available_services")
+            catalog_incomplete = not prior and (not isinstance(raw_offers, list) or len(offers) != len(raw_offers))
+            if catalog_incomplete and "paid_subscription_catalog_incomplete" not in bundle.missing:
+                bundle.missing.append("paid_subscription_catalog_incomplete")
         if target and day not in reported_days:
             bundle.facts.append(Fact(id=f"charge_period_{day}", kind="date", label="Проверяемая дата списаний",
                                      display_value=f"{target:%d.%m.%Y}", source="regulation", as_of=now,
@@ -189,9 +203,11 @@ def collect_charge_evidence(
             reported_days.add(day)
 
         selection = [(index, charge) for index, charge in enumerate(charges, 1)
-                     if target is None or charge.stamp.date() == target]
-        incomplete = [(stamp, position) for stamp, position in uncertain
-                      if stamp is None or target is None or stamp.date() == target]
+                     if (paid_ids is None or charge.service_id in paid_ids)
+                     and (target is None or charge.stamp.date() == target)]
+        incomplete = [(stamp, position) for stamp, position, service_id in uncertain
+                      if (paid_ids is None or service_id is None or service_id in paid_ids)
+                      and (stamp is None or target is None or stamp.date() == target)]
         if ref:
             selection = [(index, charge) for index, charge in selection if charge.ref == ref]
         elif ordinal:
@@ -205,10 +221,10 @@ def collect_charge_evidence(
         elif len(selection) > _DAY_LIMIT:
             count = len(selection)
             shown_status = f"Показаны {_DAY_LIMIT} из {count} подтверждённых списаний."
-            bundle.facts.append(Fact(id=f"charge_shown_{day}", kind="status", label="Объём выборки списаний",
+            bundle.facts.append(Fact(id=f"charge_shown_{suffix}", kind="status", label="Объём выборки списаний",
                                      display_value=shown_status, source="profile", as_of=now,
                                      subject_ref=f"charge_period.{day}"))
-            bundle.events.append(card(f"Платные списания{period}", [
+            bundle.events.append(card(f"{category}{period}", [
                 {"label": "Подтверждено", "value": str(count)}, {"label": "Показано", "value": str(_DAY_LIMIT)},
             ]))
             selection = selection[:_DAY_LIMIT]
@@ -227,6 +243,10 @@ def collect_charge_evidence(
             if not selection:
                 target_label = {"last": "последнее списание", "previous": "предпоследнее списание"}.get(ordinal)
                 status += f" Не удалось подтвердить {target_label}." if target_label else " Проверить, были ли списания, не удалось."
+        elif catalog_incomplete:
+            status = "Каталог подписок неполон. Учитываются только подтверждённые платные подписки."
+        elif not selection and paid:
+            status = f"В доступной детализации нет списаний за выбранные платные подписки{period}."
         elif not selection and ordinal == "previous":
             missing = "charge_previous_unavailable"
             status = f"В доступной детализации{period} нет предпоследнего платного списания."
@@ -238,7 +258,7 @@ def collect_charge_evidence(
             bundle.facts.append(Fact(id=f"charge_status_{suffix}", kind="status", label="Результат проверки списаний",
                                      display_value=status, source="profile", as_of=now,
                                      subject_ref=ref or (f"charge_period.{day}" if day else f"charge_query.{suffix}")))
-        check = Check(label=f"Платные списания{period}", result=status or "Подтверждены операции по запросу.",
+        check = Check(label=f"{category}{period}", result=status or "Подтверждены операции по запросу.",
                       source="profile")
         if check not in bundle.checks:
             bundle.checks.append(check)
@@ -248,3 +268,14 @@ def collect_charge_evidence(
                 _add_charge(bundle, charge, index, now)
                 shown.add(index)
     return bundle
+
+
+def _prior_subscription_ids(context: TurnContext | None, request: TopicRequest) -> frozenset[int]:
+    if not context or not any(
+        focus and focus.id == request.refers_to and focus.slots.service_view == "paid_subscriptions"
+        for focus in (context.focus, *context.related)
+    ):
+        return frozenset()
+    return frozenset(int(match[1]) for fact in context.fact_refs if fact.source == "profile"
+                     and (match := re.fullmatch(r"paid_subscription_([0-9]{1,16})", fact.id))
+                     and fact.subject_ref == f"service_{match[1]}")

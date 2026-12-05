@@ -136,7 +136,9 @@ def _merge(bundles: list[EvidenceBundle]) -> EvidenceBundle:
         missing.update(dict.fromkeys(bundle.missing))
         checks.extend(check for check in bundle.checks if check not in checks)
         events.extend([event for event in bundle.events if event not in events])
-        next_step = next_step or bundle.next_step
+        if next_step is None or (bundle.next_step and bundle.next_step.kind == "offer_topup"
+                                 and next_step.kind in {"ask", "advise"} and next_step.pending_kind != "sim_cooldown"):
+            next_step = bundle.next_step
     return EvidenceBundle(
         facts=list(facts.values()), articles=list(articles.values()), missing=list(missing),
         checks=checks, next_step=next_step, events=events,
@@ -168,15 +170,21 @@ async def collect_evidence(
         bundles.append(EvidenceBundle(missing=["charge_reference_ambiguous"], next_step=NextStep(
             kind="ask", guidance="Уточните, о каком списании или событии вы спрашиваете?",
         )))
-    include_apn = False
+    apn_results = []
     for request in requests:
         if _is_charge_history(request):
             if history:
-                bundles.append(collect_charge_evidence(profile, history, now))
+                bundles.append(collect_charge_evidence(profile, history, now, context))
                 history = []
             continue
         result = collect_profile_evidence(request, context, profile=profile, now=now)
         bundles.append(result)
-        include_apn |= needs_apn_article(request, result)
-    bundles.append(await collect_knowledge(normalized, context, stand=stand, now=now, include_apn=include_apn))
+        if needs_apn_article(request, result):
+            apn_results.append(result)
+    knowledge = await collect_knowledge(normalized, context, stand=stand, now=now, include_apn=bool(apn_results))
+    if "kb_apn_instruction" in knowledge.missing:
+        for result in apn_results:
+            result.next_step = NextStep(kind="advise", guidance="Подтверждённая инструкция по настройке APN сейчас недоступна.")
+            result.events = [event for event in result.events if event.get("type") != "message"]
+    bundles.append(knowledge)
     return _merge(bundles)

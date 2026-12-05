@@ -5,6 +5,7 @@ The stand adapter can call extract_billing() after authenticating the subscriber
 """
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
+import re
 from typing import Any, Mapping
 
 
@@ -108,6 +109,13 @@ class ServiceOffer:
     is_active: bool
     can_activate: bool
     can_deactivate: bool
+
+    @property
+    def is_paid_subscription(self) -> bool:
+        return self.price_kopecks > 0 and bool(re.search(
+            r"\b(?:сутки|суток|день|дней|недел\w*|месяц\w*|год\w*|ежедневно|еженедельно|ежемесячно|ежегодно)\b",
+            self.period.casefold(),
+        ))
 
 
 @dataclass(frozen=True)
