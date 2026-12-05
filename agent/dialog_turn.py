@@ -880,6 +880,24 @@ def _clean_model_payload(data) -> dict:
     return data
 
 
+_MODEL_DOWN_ROUTES = (
+    (re.compile(r"\b(?:баланс\w*|балик\w*|бала+нс\w*)\b"), Intent.BALANCE),
+    (re.compile(r"\b(?:тариф\w*|абон\s*плат\w*)\b"), Intent.TARIFF_INFO),
+    (re.compile(r"\b(?:остат\w*|гигабайт\w*|гб)\b"), Intent.PACKAGE_LIMIT),
+    (re.compile(r"\b(?:списан\w*|спиш\w*|снял\w*)\b"), Intent.DISPUTE_CHARGE),
+    (re.compile(r"\b(?:ютуб|youtube|интернет\w*|инет\w*)\b"), Intent.INTERNET_DOWN),
+    (re.compile(r"\b(?:связ\w*|звонк\w*|дозвон\w*|сет\w*)\b"), Intent.NO_CONNECTION),
+)
+
+
+def _keyword_fallback(text: str) -> Understanding | None:
+    """Route the topic by keywords when the model is unavailable (429/timeout)."""
+    for pattern, intent in _MODEL_DOWN_ROUTES:
+        if pattern.search(text):
+            return Understanding(scope="motiv", act="new_request", requests=[_request(intent, text)])
+    return None
+
+
 def _validate_model(text: str, turn: TurnInput) -> Understanding:
     if len(text) > 5000:
         raise ValueError("oversized dialog interpretation")
@@ -1083,7 +1101,13 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
             )
     except (OSError, RuntimeError) as exc:
         logger.warning("model_understanding_failed", extra={"error_type": type(exc).__name__})
-        return _inherit(turn, local.model_copy(update={"degraded": True}))
+        fallback = local
+        if not local.requests and local.act not in {"social", "off_topic", "operator_request"}:
+            # 429/timeout: не теряем тему, если её можно определить по ключевым словам.
+            routed = _keyword_fallback(_normalized(turn.text))
+            if routed:
+                fallback = routed
+        return _inherit(turn, fallback).model_copy(update={"degraded": True})
     try:
         proposed = _validate_model(completion.text, turn)
     except (ValueError, TypeError, RecursionError) as exc:
@@ -1564,6 +1588,10 @@ def _answer_events(answer: RenderedAnswer, evidence: EvidenceBundle, step: Serve
                               and _short(button.get("label") or "") not in {"помогло", "не помогло"}]
             _append_buttons(buttons, candidates)
         elif event.get("type") == "card":
+            rows = event.get("rows") or []
+            if not rows:
+                # Пустая карточка («Доступные ресурсы» без строк) — артефакт.
+                continue
             had_card = True
             card_key = _card_key(event)
             repeated = card_key == previous_card

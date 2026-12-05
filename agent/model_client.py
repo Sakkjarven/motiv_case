@@ -198,9 +198,9 @@ async def _request_completion(
                 continue
             # GigaChat часто отвечает 429 при параллельных запросах: короткий
             # повтор обычно проходит и не оставляет пользователя без ответа.
-            if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+            if response.status_code in {429, 500, 502, 503, 504} and attempt < 3:
                 attempt += 1
-                await asyncio.sleep(0.35 * attempt)
+                await asyncio.sleep(0.25 * (2 ** (attempt - 1)))
                 continue
             response.raise_for_status()
             return response.json()
