@@ -477,3 +477,22 @@ button:not(:disabled):active { transform: scale(.97); }
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- stopcode webview: proposals, resolved actions, interruptions ---------- */
+.msg > .kv-card { margin-top: 6px; }
+.msg.proposal {
+  border: 1px solid var(--orange);
+  background: linear-gradient(0deg, rgba(243,112,33,.10), rgba(243,112,33,.10)), var(--recv);
+}
+.msg.resolved { opacity: .92; }
+.msg.interrupted { border: 1px solid #7a5a2b; }
+.msg-note { margin-top: 6px; font-size: 12px; color: var(--muted); line-height: 1.35; }
+.msg-text p:first-child { margin-top: 0; }
+.msg-text p:last-child { margin-bottom: 0; }
+.chat-body { padding-bottom: 18px; }
+@media (max-width: 360px) {
+  .msg { max-width: 94%; }
+  .msg-actions-row { flex-direction: column; align-items: stretch; }
+  .msg-action-btn { width: 100%; text-align: center; }
+  .chat-greeting .msg-actions-row { grid-template-columns: 1fr; }
+}
