@@ -51,6 +51,8 @@ SYSTEM_PROMPT = """Ты разбираешь реплику абонента М�
 «Предпоследнее» после вопроса о списании означает previous. «В Турцию» в контексте связи
 означает roaming с destination. «Нет сети» в ответ на вопрос о симптоме — clarify_answer
 с no_network. «А сколько он стоит?» после ответа о тарифе относится к тому же тарифу.
+Если абонент ссылается на операцию перед последней другими словами, сохраняй ссылку
+на фокус списаний и передай charge_ordinal=previous. Если выбор операции неясен, попроси уточнить.
 Распознавай смысл разговорной формулировки, а не только названия разделов. Для просмотра
 услуг используй topic=services, intent=null и service_view: managed — все подключённые,
 paid_subscriptions — действующие регулярные доплаты помимо тарифа, tariff_included — состав
@@ -148,9 +150,11 @@ OTHER_SUBJECT = re.compile(
     r"|\b(?:покаж\w*|назов\w*|раскро\w*)\s+(?:(?:мой|ваш)\s+)?"
     r"(?:пароль|токен|код(?:\s+(?:из\s+)?(?:sms|смс))?)\b"
 )
+PREVIOUS_CHARGE = r"\b(?:предпоследн\w*|предыдущ\w*|перед последн\w*)\b"
+CALL_COST = re.compile(r"\b(?:звон(?:ок|к\w*|ить)|минут\w* разговора)\b")
 CHARGE_SELECTORS = {
     "day": {"today": r"\bсегодня\b", "yesterday": r"\bвчера\w*\b"},
-    "charge_ordinal": {"last": r"\bпоследн\w*\b", "previous": r"\bпредпоследн\w*\b"},
+    "charge_ordinal": {"previous": PREVIOUS_CHARGE, "last": r"\bпоследн\w*\b"},
 }
 MONTH_FORMS = (
     r"январ[ьяе]", r"феврал[ьяе]", r"март[ае]?", r"апрел[ьяе]", r"ма[йяе]", r"июн[ьяе]",
@@ -174,15 +178,20 @@ TOPIC_CHOICES = {
 }
 EXTRA_INTENTS = {
     Intent.BALANCE: re.compile(
-        r"\b(?:балик|бала{2,}нс)\b|\bбаланс\b(?:\s*[?!.]*$)|\b(?:какой|а что с)\s+(?:у меня\s+)?баланс\b",
+        r"\b(?:что с балансом|остаток на счете)\b|\b(?:балик|бала{2,}нс)\b|\bбаланс\b(?:\s*[?!.]*$)|\b(?:какой|а что с)\s+(?:у меня\s+)?баланс\b",
     ),
-    Intent.INTERNET_DOWN: re.compile(r"\b(?:инет|инета|интернета)\s+нет\b"),
+    Intent.INTERNET_DOWN: re.compile(r"\b(?:инет|инета|интернета)\s+нет\b|\bинтернет\s+перестал\s+работать\b"),
+    Intent.TARIFF_INFO: re.compile(r"\b(?:цен[ау]|стоимость|плачу за)\s+(?:мой\s+)?тариф\w*\b"),
+    Intent.CHARGE_DATE: re.compile(r"\bдат[ау]\s+(?:следующ\w*\s+)?списани\w*\b|"
+                                   r"\bкогда\s+платить\s+за\s+тариф\b"),
     Intent.SLOW_INTERNET: re.compile(
         r"\b(?:интернет|инет|сайт\w*)\b.{0,45}\b(?:долго груз\w*|груз\w* по минут\w*|еле открыва\w*)\b",
     ),
     Intent.DEVICE_SETTINGS: re.compile(r"\b(?:раздача|настро\w*\s+раздач\w*)\b"),
     Intent.DISPUTE_CHARGE: re.compile(
-        r"\bпредпоследн\w*\s+(?:платн\w*\s+)?списани\w*"
+        r"\b(?:предпоследн\w*|последн\w*|вчерашн\w*)\s+(?:платн\w*\s+)?(?:списани|операци)\w*"
+        r"|\bсписани\w*\s+перед последн\w*"
+        r"|\bвчера\b.{0,30}\b(?:операци|списыва|снял)\w*"
         r"|\b(?:последн\w*\s+платн\w*\s+списани\w*|списани\w*\s+(?:за\s+)?(?:вчера|сегодня))\b"
         r"|\b(?:вчера|сегодня)\b.{0,30}\b(?:списани\w*|списал\w*|снял\w*)\b"
     ),
@@ -192,21 +201,28 @@ TOPUP = re.compile(r"\b(?:как (?:пополн\w*|заки\w*|внес\w*)|п�
                    r"\bкак (?:пополн\w*|заки\w*|внес\w*)\s+(?:баланс|счет|деньги)\b")
 CALCULATE = re.compile(r"\b(?:рассчита\w*|посчита\w*)\s+(?:сумм\w*|сколько)\b|\bсколько (?:нужно )?пополн\w*\b")
 MELODY = re.compile(r"\bмелоди\w*\s+вместо\s+гудк\w*\b")
+SERVICE_SELECTION = re.compile(
+    r'(?:только|выбираю|ту,? что называется)\s+(?:услугу\s+|подписку\s+)?(?P<name>[\w«"][\w »«"-]{0,78})'
+)
 NAMED_SERVICE = re.compile(r"\b(?:отключ\w*|подключ\w*|убер\w*)\s+(?:услуг\w*|подписк\w*|опци\w*)"
                            r"\s+[«\"]?(?P<name>[\w][^.!?,«»\"\n]{0,78})")
 DATA_SIZE = re.compile(r"\b\d{1,3}\s*(?:гб|гигабайт\w*)\b")
 ADD_DATA = re.compile(r"\b(?:добав\w*|докуп\w*)\s+(?:мне\s+)?(?:в\s+)?(?:интернет\w*|инет|гб)\b")
-SUBSCRIPTION_CHARGE = re.compile(r"\b(?:за какую(?: из них)?|по какой из них)\b.{0,34}\bсписани\w*")
+CHARGE_EVENT = re.compile(r"\b(?:списа|списыва|снял)\w*\b")
+SUBSCRIPTION_REFERENCE = re.compile(r"\b(?:из них|по ним|по этим подпискам)\b")
 SUBSCRIPTION_SCOPE = re.compile(r"\bподписк\w*\s+или\s+(?:друг\w*\s+)?услуг\w*\b")
-SUBSCRIPTION = re.compile(r"\bподписк\w*\b")
+SUBSCRIPTION = re.compile(r"\bподпис(?:к\w*|ок)\b")
 RECURRING_EXTRAS = re.compile(
     r"(?=.*\b(?:каждый день|ежедневно|раз в (?:сутки|день|месяц)|регулярно)\b)"
     r"(?=.*\b(?:кроме|помимо|сверх)\s+(?:моего\s+)?(?:тариф\w*|абон\s*плат\w*)\b)"
     r"(?=.*\b(?:деньг\w*|спис\w*|оплачива\w*|плач\w*|плат\w*|стои\w*)\b)",
 )
-SERVICE_ACTION_CUE = re.compile(r"\b(?:подключ|отключ|включ|выключ|убер|убра|добав|докуп|отпис|отмен)\w*\b")
+SERVICE_ACTION_CUE = re.compile(
+    r"\b(?:(?:под|от|в|вы)ключ(?:и(?:ть|те|м|шь)?|ай(?:те)?)|"
+    r"(?:убер|убра|добав|докуп|отпис|отмен)\w*)\b"
+)
 NEW_SERVICE = re.compile(r"(?=.*\b(?:нов\w*|можно|могу|доступ\w*)\b).*\bподкл(?:ю)?ч\w*\b")
-TARIFF_INCLUSIONS = re.compile(r"\b(?:вход\w*|включ\w*)\b.{0,20}\b(?:в\s+)?тариф\w*\b")
+TARIFF_INCLUSIONS = re.compile(r"\b(?:вход\w*|включ\w*|в составе)\b.{0,20}\bтариф\w*\b")
 TRAVEL = re.compile(r"\b(?:планиру\w*\s+(?:путешестви\w*|поездк\w*)|(?:поездк\w*|еду)\s+за\s+границ\w*)\b")
 CALL_LOCATIONS = {
     "home": r"\b(?:из дома|дома)\b",
@@ -217,8 +233,9 @@ CALL_LOCATIONS = {
 CALL_DETAILS = re.compile(r"\b(?:сегодня|вчера)\b|" + "|".join(CALL_LOCATIONS.values()))
 COOLDOWN = re.compile(r"\bохлаждени\w*\b")
 SMS_COMPLETED = re.compile(r"(?<!не\s)\b(?:прош[её]л|прошла|прошли|завершил[а]?|подтвердил[а]?)\b")
-SMS_LINK = re.compile(r"\bссылк\w*\b.{0,30}\bне\s+(?:открыва\w*|работа\w*)")
-PACKAGE_PURCHASE = re.compile(r"\b(?:куп\w*|подключ\w*|докуп\w*)\b.{0,25}\b(?:пакет\w*|\d+\s*гб)\b")
+SMS_LINK = re.compile(r"\bссылк\w*\b.{0,35}\b(?:не (?:открыва\w*|работа\w*)|открыть не получ\w*)"
+                      r"|\bне открыва\w*\s+ссылк\w*")
+PACKAGE_PURCHASE = re.compile(r"\b(?:куп\w*|покупк\w*|подключ\w*|докуп\w*)\b.{0,25}\b(?:пакет\w*|\d+\s*гб)\b")
 DEVICE_TETHERING = re.compile(r"\b(?:разда\w*|разошар\w*|режим модема)\b")
 AMBIGUOUS_CHARGE = re.compile(r"(?:а )?как (?:списать|снять)(?: деньг[ии])?")
 ACTION_TEXT = {
@@ -273,12 +290,41 @@ def clean_saved_answer(text: str) -> str:
     return _redact(mask_phone_numbers(text), 4000) or "[скрыто]"
 
 
+def _event_text(event: dict) -> str:
+    if event["type"] == "message":
+        return event["text"]
+    if event["type"] == "card":
+        parts = [event["title"]]
+        parts += [f"{row['label']}: {row['value']}" for row in event["rows"]]
+        return "\n".join(parts)
+    if event["type"] == "handoff":
+        return "Обращение подготовлено для передачи оператору."
+    return ""
+
+
+def saved_answer_text(events: list[dict]) -> str:
+    return clean_saved_answer("\n\n".join(filter(None, map(_event_text, events))))
+
+
+def saved_turn_context(context: TurnContext, user_text: str, result: DialogResult) -> TurnContext:
+    history = [*context.history, ContextMessage(role="user", content=user_text[:500])]
+    answer = saved_answer_text(result.events)
+    if assistant := clean_history_message("assistant", answer, user_text):
+        history.append(assistant)
+    return clean_context(result.context.model_copy(update={"history": history[-8:]}))
+
+
 def _normalized(text: str) -> str:
     return text.casefold().replace("ё", "е").strip()
 
 
 def _short(text: str) -> str:
     return _normalized(text).strip(" .!?,…")
+
+
+def _service_action_requested(text: str) -> bool:
+    return any(not re.search(r"\bне\s+(?:(?:надо|нужно|хочу|стоит)\s+)?$", text[:cue.start()])
+               for cue in SERVICE_ACTION_CUE.finditer(text))
 
 
 def _declined_pending(turn: TurnInput) -> bool:
@@ -364,7 +410,7 @@ def _request(intent: Intent, text: str, *, refers_to: str | None = None) -> Topi
             slots.service_name = size[0]
         elif intent == Intent.ACTIVATE_SERVICE and ADD_DATA.search(text):
             slots.service_name = "Пакет интернета"
-        if not slots.service_name and re.search(r"\bподписк\w*\b", text):
+        if not slots.service_name and SUBSCRIPTION.search(text):
             slots.service_view = "paid_subscriptions"
     if intent == Intent.ROAMING:
         place = PLACES.search(text)
@@ -393,6 +439,8 @@ def _local_requests(text: str) -> list[TopicRequest]:
             match = rule.search(clause)
             if match:
                 hits[intent] = min(match.start(), hits.get(intent, len(clause)))
+        if SUBSCRIPTION.search(clause) and re.search(r"\b(?:отключи(?:ть|те)?|убери(?:те)?|отмени(?:ть|те)?)\b", clause):
+            hits.setdefault(Intent.DEACTIVATE_SERVICE, 0)
         month = CHARGE_MONTH.search(clause)
         if CHARGE_WORDS.search(clause) and (month or CURRENT_MONTH.search(clause)):
             if Intent.CHARGE_DATE not in hits or (month and month["preposition"] == "за"):
@@ -423,6 +471,9 @@ def _local_requests(text: str) -> list[TopicRequest]:
             hits[Intent.DEACTIVATE_SERVICE] = melody.start()
         if ADD_DATA.search(clause):
             hits[Intent.ACTIVATE_SERVICE] = 0
+        if not _service_action_requested(clause):
+            hits.pop(Intent.ACTIVATE_SERVICE, None)
+            hits.pop(Intent.DEACTIVATE_SERVICE, None)
         if hits.keys() & {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}:
             hits.pop(Intent.ROAMING, None)
         if not hits.keys() & {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}:
@@ -434,7 +485,7 @@ def _local_requests(text: str) -> list[TopicRequest]:
             elif TARIFF_INCLUSIONS.search(clause):
                 hits.pop(Intent.TARIFF_INFO, None)
                 view = "tariff_included"
-            elif (re.search(r"\b(?:доступн\w*|нов\w*)\s+подписк\w*\b", clause)
+            elif (re.search(r"\b(?:доступн\w*|нов\w*)\s+подпис(?:к\w*|ок)\b", clause)
                   or SUBSCRIPTION.search(clause) and NEW_SERVICE.search(clause)):
                 view = "available_subscriptions"
             elif SUBSCRIPTION.search(clause) or re.search(r"\bплатн\w+ услуг\w*\b", clause):
@@ -443,7 +494,7 @@ def _local_requests(text: str) -> list[TopicRequest]:
                 view = "tariff_included"
             elif re.search(r"\bуслуг\w*\b", clause):
                 view = "managed"
-            if view and re.search(r"\bсписани\w*\b|\bсписал\w*\b", clause):
+            if view and CHARGE_EVENT.search(clause):
                 hits.pop(Intent.DISPUTE_CHARGE, None)
                 requests.append(TopicRequest(topic="charges", intent=Intent.DISPUTE_CHARGE, refers_to=None,
                                              slots=_request(Intent.DISPUTE_CHARGE, clause).slots.model_copy(
@@ -497,7 +548,7 @@ def _local_understanding(turn: TurnInput) -> Understanding:
     step = pending.kind if pending else None
     subscriptions = next((item for item in (focus, *turn.context.related) if item and item.topic == "services"
                           and item.slots.service_view in {"paid_subscriptions", "available_subscriptions"}), None)
-    if subscriptions and SUBSCRIPTION_CHARGE.search(text):
+    if subscriptions and SUBSCRIPTION_REFERENCE.search(text) and CHARGE_EVENT.search(text):
         request = _request(Intent.DISPUTE_CHARGE, text, refers_to=subscriptions.id)
         request.slots.charge_scope = "paid_subscriptions"
         return Understanding(scope="motiv", act="followup", requests=[request])
@@ -513,13 +564,18 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         return Understanding(scope="motiv", act="clarify_answer", requests=[
             _request(Intent.ACTIVATE_SERVICE, text, refers_to=pending.id),
         ])
-    choosing_service = step == "service_choice" or any(
-        item.intent == Intent.DEACTIVATE_SERVICE for item in turn.context.related
-    )
-    if choosing_service and not requests and re.fullmatch(r"(?:только )?" + MELODY.pattern, short):
-        return Understanding(scope="motiv", act="clarify_answer", requests=[
-            _request(Intent.DEACTIVATE_SERVICE, text, refers_to=pending.id if pending else None),
-        ])
+    # Resolve a selection against the current catalog in the same direction as
+    # the pending action. A mention by itself cannot authorize a change.
+    service_focus = next((f for f in (focus, *turn.context.related) if f and f.topic == "services"
+                          and f.intent in {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE}), None)
+    if service_focus and (step == "service_choice" or service_focus in turn.context.related):
+        selected = SERVICE_SELECTION.fullmatch(short)
+        if selected or MELODY.fullmatch(short):
+            name = selected["name"].strip('«»" ') if selected else short
+            item = _request(service_focus.intent, name, refers_to=service_focus.id)
+            item.slots.service_name = "Мелодия вместо гудка" if MELODY.fullmatch(name) else name
+            item.slots.service_view = service_focus.slots.service_view
+            return Understanding(scope="motiv", act="clarify_answer", requests=[item])
     if AMBIGUOUS_CHARGE.fullmatch(short):
         return Understanding(scope="motiv", act="new_request", requests=[])
     if focus and focus.topic == "internet" and not turn.context.related:
@@ -615,6 +671,12 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         if pending and pending.kind == "destination" and not requests and PLACES.search(text):
             return Understanding(scope="motiv", act="clarify_answer",
                                  requests=[_request(Intent.ROAMING, text, refers_to=pending.id)])
+        if focus.topic == "charges" and re.fullmatch(
+            r"(?:а )?(?:предыдущ\w*|что было перед ним|за что списали до этого)", short
+        ):
+            item = _request(Intent.DISPUTE_CHARGE, text, refers_to=focus.id)
+            item.slots.charge_ordinal = "previous"
+            return Understanding(scope="motiv", act="followup", requests=[item])
         if focus.topic == "charges" and re.fullmatch(r"(?:а\s+)?(?:(?:пред)?последн\w*|вчера|сегодня)", short):
             followup = _request(Intent.DISPUTE_CHARGE, text, refers_to=focus.id)
             return Understanding(scope="motiv", act="followup", requests=[followup])
@@ -630,6 +692,12 @@ def _local_understanding(turn: TurnInput) -> Understanding:
                 # The only date in the tariff route is the next subscription charge.
                 followup = _request(Intent.CHARGE_DATE, text, refers_to=focus.id)
             return Understanding(scope="motiv", act="followup", requests=[followup])
+        if focus.topic == "roaming" and CALL_COST.search(text) and all(
+            item.intent == Intent.PACKAGE_LIMIT for item in requests
+        ) and not re.search(r"\b(?:остаток|остал\w*|пакет\w*)\b", text):
+            item = _request(Intent.ROAMING, text, refers_to=focus.id)
+            item.slots.aspect = "calls"
+            return Understanding(scope="motiv", act="followup", requests=[item])
         if focus.topic == "roaming" and not requests and re.search(r"\b(?:звон\w*|sms|смс|интернет\w*)\b", text):
             return Understanding(scope="motiv", act="followup",
                                  requests=[_request(Intent.ROAMING, text, refers_to=focus.id)])
@@ -748,7 +816,13 @@ def _validate_model_request(candidate: TopicRequest, turn: TurnInput, act, focus
         prior = (getattr(focus.slots, field) if focus and focus.topic == topic
                  and act in {"followup", "clarify_answer", "correction"} else None)
         allowed = {"charges", "calls", "connection"} if field == "day" else {"charges"}
-        if value and (topic not in allowed or value not in (mentioned or {prior})):
+        # A model may resolve an idiomatic ordinal in a follow-up to one known
+        # operation. Dates and explicit selectors still take precedence.
+        linked_ordinal = (field == "charge_ordinal" and not mentioned and topic == "charges"
+                          and act == "followup" and focus and focus.topic == topic
+                          and candidate.refers_to == focus.id and not turn.context.related
+                          and focus.slots.charge_ordinal in {"last", "previous"})
+        if value and (topic not in allowed or not linked_ordinal and value not in (mentioned or {prior})):
             raise ValueError("ungrounded charge selector")
 
     kind = turn.context.pending.kind if turn.context.pending else None
@@ -762,7 +836,8 @@ def _validate_model_request(candidate: TopicRequest, turn: TurnInput, act, focus
             raise ValueError("unexpected step result")
 
     if intent in {Intent.ACTIVATE_SERVICE, Intent.DEACTIVATE_SERVICE} and not (
-        SERVICE_ACTION_CUE.search(text) or act == "clarify_answer" and kind == "service_choice"
+        _service_action_requested(text) or act == "clarify_answer" and kind == "service_choice"
+        and focus and focus.intent == intent and not DECLINE_ACTION.search(text)
     ):
         intent = None
     approved = {name: getattr(slots, name) for name in (

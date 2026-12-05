@@ -26,9 +26,9 @@ if __package__:
     from .stand_reads import KnowledgeTopic, _validate_base_url
     from .chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from .domain.billing import extract_billing, format_money
-    from .dialog_contracts import ActionId, ContextMessage, SaveTurn, TurnContext, TurnInput
+    from .dialog_contracts import ActionId, SaveTurn, TurnContext, TurnInput
     from .dialog_turn import (
-        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer,
+        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, saved_answer_text, saved_turn_context,
         clean_turn_text, run_turn,
     )
     from .model_client import complete
@@ -45,9 +45,9 @@ else:
     from stand_reads import KnowledgeTopic, _validate_base_url
     from chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from domain.billing import extract_billing, format_money
-    from dialog_contracts import ActionId, ContextMessage, SaveTurn, TurnContext, TurnInput
+    from dialog_contracts import ActionId, SaveTurn, TurnContext, TurnInput
     from dialog_turn import (
-        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer,
+        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, saved_answer_text, saved_turn_context,
         clean_turn_text, run_turn,
     )
     from model_client import complete
@@ -427,18 +427,6 @@ async def handle(msg: ChatIn, bearer: str):
 
 
 
-def _answer_text(event: dict) -> str:
-    if event["type"] == "message":
-        return event["text"]
-    if event["type"] == "card":
-        parts = [event["title"]]
-        parts += [f"{row['label']}: {row['value']}" for row in event["rows"]]
-        return "\n".join(parts)
-    if event["type"] == "handoff":
-        return "Обращение подготовлено для передачи оператору."
-    return ""
-
-
 def _display_blocks(events):
     clean = conversations.sanitize_replika
     return [
@@ -468,7 +456,7 @@ async def _commit_events(body, request, session, context, response_id, events, u
         outcome = "needs_input"
     if body.conversation_id is None:
         return events
-    answer = clean_saved_answer("\n\n".join(filter(None, map(_answer_text, events))))
+    answer = saved_answer_text(events)
     # The repository rebuilds history from persisted messages.
     command = SaveTurn(
         owner_id=session.owner_id, conversation_id=body.conversation_id,
@@ -523,11 +511,7 @@ async def _dialog_stream(body, request, authorization, session, context, respons
             authenticated_session=session is not None,
         )
 
-    history = [*context.history, ContextMessage(role="user", content=user_text[:500])]
-    answer = clean_saved_answer("\n\n".join(filter(None, map(_answer_text, result.events))))
-    if assistant := clean_history_message("assistant", answer, user_text):
-        history.append(assistant)
-    updated = clean_context(result.context.model_copy(update={"history": history[-8:]}))
+    updated = saved_turn_context(context, user_text, result)
     for event in await _commit_events(body, request, session, updated, response_id,
                                       result.events, user_text, result.outcome):
         yield sse(event)

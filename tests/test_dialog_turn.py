@@ -535,3 +535,21 @@ async def test_social_turn_does_not_call_model_evidence_or_composer():
     text = result.events[0]["text"]
     assert "ассистент" in text.casefold()
     assert "интернет" in text.casefold()
+
+
+@pytest.mark.asyncio
+async def test_model_can_resolve_an_ordinal_for_a_known_charge():
+    focus = Focus(id="recent", topic="charges", intent=Intent.DISPUTE_CHARGE, slots=Slots(**slots(charge_ordinal="last")))
+    context = TurnContext(focus=focus)
+
+    async def model(*_args, **_kwargs):
+        return completion({"scope": "motiv", "act": "followup", "requests": [
+            request("charges", "dispute_charge", reference=focus.id, charge_ordinal="previous"),
+        ]})
+
+    result = await understand(TurnInput(text="А та, которая была прямо перед этой?", context=context),
+                              model=model, deadline=time.monotonic() + 1)
+    assert [(r.refers_to, r.slots.charge_ordinal) for r in result.requests] == [(focus.id, "previous")]
+    result = await understand(TurnInput(text="Нет, последнее списание", context=context),
+                              model=model, deadline=time.monotonic() + 1)
+    assert [r.slots.charge_ordinal for r in result.requests] == ["last"]

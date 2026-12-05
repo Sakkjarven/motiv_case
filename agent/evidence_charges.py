@@ -139,7 +139,7 @@ def _read_charges(
     return charges, uncertain
 
 
-def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: datetime) -> None:
+def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: datetime, *, paid_subscription: bool) -> None:
     fields = (
         (f"charge_date_{index}", "date", "Дата и время списания", charge.stamp.strftime("%d.%m.%Y %H:%M")),
         (f"charge_label_{index}", "charge_label", "Назначение списания", charge.label),
@@ -152,7 +152,8 @@ def _add_charge(bundle: EvidenceBundle, charge: _Charge, index: int, now: dateti
     if charge.deactivate_id is not None:
         buttons = [{"kind": "service", "label": "Отключить услугу",
                     "service_id": charge.deactivate_id, "action": "deactivate"}]
-    bundle.events.append(card("Платное списание", [{"label": label, "value": value}
+    title = "Списание за платную подписку" if paid_subscription else "Платное списание"
+    bundle.events.append(card(title, [{"label": label, "value": value}
                                                    for _, _, label, value in fields], buttons))
 
 
@@ -277,7 +278,7 @@ def collect_charge_evidence(
 
         for index, charge in selection:
             if index not in shown:
-                _add_charge(bundle, charge, index, now)
+                _add_charge(bundle, charge, index, now, paid_subscription=paid)
                 shown.add(index)
     return bundle
 

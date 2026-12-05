@@ -243,3 +243,15 @@ async def test_an_informational_service_question_does_not_inherit_the_models_act
     result = await send(SERVICE_PRICE_QUESTION)
     assert any(event.get("title") == "Гороскоп дня" for event in result)
     assert all(button["kind"] != "service" for event in result for button in event.get("buttons", ()))
+
+
+@pytest.mark.asyncio
+async def test_read_only_subscription_question_and_selection_direction(chat):
+    send, _, _ = chat
+    events = await send("Не отключай подписку, покажи стоимость подключённых подписок")
+    assert any(e.get("title") == "Подключённые платные подписки" for e in events)
+    assert not [b for e in events for b in e.get("buttons", []) if b["kind"] in {"service", "reply"}]
+    await send("Подключить услугу")
+    events = await send("Выбираю «Тестовая подписка»")
+    buttons = [b for e in events for b in e.get("buttons", []) if b["kind"] == "service"]
+    assert [(b["action"], b["service_id"]) for b in buttons] == [("activate", 2103)]
