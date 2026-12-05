@@ -41,13 +41,13 @@ class DialogModel(BaseModel):
 
 
 class Slots(DialogModel):
-    destination: Mention | None
-    charge_ordinal: Literal["last", "previous"] | None
-    day: Literal["today", "yesterday"] | None
-    symptom: Literal["no_network", "outgoing", "incoming", "internet_down", "slow"] | None
-    aspect: Aspect | None
-    service_name: Mention | None
-    step_result: Literal["helped", "not_helped", "accepted", "declined"] | None
+    destination: Mention | None = None
+    charge_ordinal: Literal["last", "previous"] | None = None
+    day: Literal["today", "yesterday"] | None = None
+    symptom: Literal["no_network", "outgoing", "incoming", "internet_down", "slow"] | None = None
+    aspect: Aspect | None = None
+    service_name: Mention | None = None
+    step_result: Literal["helped", "not_helped", "accepted", "declined"] | None = None
     device_topic: Literal["apn", "tethering", "white_list"] | None = None
     payment_goal: Literal["choose_amount", "calculate_amount", "refund"] | None = None
     package_exhausted: StrictBool | None = None
@@ -144,6 +144,8 @@ class TurnContext(DialogModel):
     history: list[ContextMessage] = Field(default_factory=list, max_length=8)
     checks: list[Check] = Field(default_factory=list)
     fact_refs: list[Fact] = Field(default_factory=list)
+    # Отпечаток последней показанной карточки, чтобы не повторять её два хода подряд.
+    last_card: str | None = Field(default=None, max_length=64)
 
 
 class TurnInput(DialogModel):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -88,6 +89,14 @@ MENU_REPLIES = {
     "добавить интернет": Intent.ACTIVATE_SERVICE,
     "управление роумингом": Intent.ROAMING,
 }
+REASSURANCE = re.compile(
+    r"(?:проблем\w*\s+нет|вс[её]\s+(?:в\s+)?порядке|вс[её]\s+ок|ничего\s+не\s+беспокоит)"
+)
+# «Всё в порядке?» про баланс или остатки — вопрос об услуге, а не светская реплика.
+SERVICE_CUE = re.compile(
+    r"\b(?:баланс\w*|балик\w*|тариф\w*|остат\w*|гб|гиг\w*|интернет\w*|инет|связ\w*|звонк\w*|"
+    r"сет\w*|списан\w*|платеж\w*|оплат\w*|услуг\w*|подписк\w*|роуминг\w*|номер\w*|sms|смс)\b"
+)
 SOCIAL = re.compile(
     r"(?:(?:(?:а|и|ну)\s+)?(?:здравствуй(?:те)?|привет|добр(?:ый (?:день|вечер)|ое утро|ой ночи)|"
     r"спасибо(?: большое)?|благодарю|до свидания|пока|"
@@ -227,9 +236,15 @@ TRAVEL = re.compile(r"\b(?:планиру\w*\s+(?:путешестви\w*|пое
 CALL_LOCATIONS = {
     "home": r"\b(?:из дома|дома)\b",
     "work": r"\b(?:на работе|с работы)\b",
-    "outdoors": r"\b(?:на улице|с улицы)\b",
+    "outdoors": r"\b(?:на улице|с улицы|за городом|загородом|на даче|на природе)\b",
     "everywhere": r"\bвезде\b",
 }
+INCOMING_CALLS = re.compile(
+    r"\bмне\s+не\s+звон\w*"
+    r"|\bне\s+(?:приход|поступа|доход)\w*\s+(?:звонк\w*|вызов\w*)"
+    r"|\b(?:звонк\w*|вызов\w*)\b.{0,20}\bне\s+(?:приход|поступа|доход)\w*"
+)
+OUTGOING_CALLS = re.compile(r"\bне\s+(?:могу\s+)?дозвон\w*")
 CALL_DETAILS = re.compile(r"\b(?:сегодня|вчера)\b|" + "|".join(CALL_LOCATIONS.values()))
 COOLDOWN = re.compile(r"\bохлаждени\w*\b")
 SMS_COMPLETED = re.compile(r"(?<!не\s)\b(?:прош[её]л|прошла|прошли|завершил[а]?|подтвердил[а]?)\b")
@@ -386,6 +401,10 @@ def _request(intent: Intent, text: str, *, refers_to: str | None = None) -> Topi
         elif re.search(r"\bвходящ\w*\b", text):
             slots.symptom = "incoming"
         elif re.search(r"\bисходящ\w*\b|\bкоротк\w*\s+гуд\w*\b", text):
+            slots.symptom = "outgoing"
+        elif INCOMING_CALLS.search(text):
+            slots.symptom = "incoming"
+        elif OUTGOING_CALLS.search(text):
             slots.symptom = "outgoing"
         if slots.symptom != "no_network" and re.search(r"\b(?:звон\w*|дозвон\w*|вызов\w*)\b", text):
             topic = "calls"
@@ -544,6 +563,8 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         return Understanding(scope="motiv", act="new_request", requests=requests[:3])
     if BARE_OPERATOR.fullmatch(short) or _declined_pending(turn):
         return Understanding(scope="motiv", act="new_request", requests=[])
+    if not requests and REASSURANCE.search(text) and not SERVICE_CUE.search(text):
+        return Understanding(scope="motiv", act="social", requests=[])
 
     step = pending.kind if pending else None
     subscriptions = next((item for item in (focus, *turn.context.related) if item and item.topic == "services"
@@ -762,6 +783,103 @@ def _mentioned(value: str, sources: list[str], *, place: bool) -> bool:
     return False
 
 
+_SLOT_ALIASES = {"location": "call_location"}
+_LOCATION_ALIASES = {
+    "home": "home", "at_home": "home", "from_home": "home",
+    "work": "work", "at_work": "work", "from_work": "work",
+    "outdoors": "outdoors", "outside": "outdoors", "out_of_town": "outdoors",
+    "countryside": "outdoors", "dacha": "outdoors",
+    "everywhere": "everywhere", "anywhere": "everywhere",
+}
+_SLOT_CHOICES = {
+    "charge_ordinal": {"last", "previous"},
+    "day": {"today", "yesterday"},
+    "symptom": {"no_network", "outgoing", "incoming", "internet_down", "slow"},
+    "aspect": {"calls", "internet", "sms", "tariff", "balance"},
+    "step_result": {"helped", "not_helped", "accepted", "declined"},
+    "device_topic": {"apn", "tethering", "white_list"},
+    "payment_goal": {"choose_amount", "calculate_amount", "refund"},
+    "service_view": {"managed", "paid_subscriptions", "tariff_included", "available_subscriptions"},
+    "charge_scope": {"paid_subscriptions", "scheduled", "allowance_fee"},
+    "cooldown_check": {"package_purchase", "sms_completed", "sms_link_unavailable"},
+    "whitelist_query": {"availability", "timeline"},
+}
+_RESOURCE_VALUES = {"rutube": "rutube", "рутуб": "rutube"}
+
+
+def _clean_model_slots(raw) -> dict:
+    """Drop unsupported or misspelled optional slots instead of rejecting the whole reply."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict = {}
+    for key, value in raw.items():
+        key = _SLOT_ALIASES.get(key, key)
+        if key not in Slots.model_fields:
+            continue
+        if key == "call_location":
+            if not isinstance(value, str):
+                continue
+            value = _LOCATION_ALIASES.get(value.strip().casefold())
+            if value is None:
+                continue
+        elif key in _SLOT_CHOICES:
+            if not isinstance(value, str) or value not in _SLOT_CHOICES[key]:
+                continue
+        elif key == "resource":
+            if not isinstance(value, str) or str(value).strip().casefold() not in _RESOURCE_VALUES:
+                continue
+            value = _RESOURCE_VALUES[str(value).strip().casefold()]
+        elif key in {"destination", "service_name"}:
+            if not isinstance(value, str) or not value.strip() or len(value) > 80:
+                continue
+        elif key == "package_exhausted":
+            if type(value) is not bool:
+                continue
+        elif key == "charge_month":
+            if value != "current" and not (type(value) is int and 1 <= value <= 12):
+                continue
+        elif key == "charge_year":
+            if type(value) is not int or not 1 <= value <= 9999:
+                continue
+        if key in cleaned and cleaned[key] is not None:
+            continue
+        cleaned[key] = value
+    return cleaned
+
+
+def _clean_model_payload(data) -> dict:
+    if not isinstance(data, dict):
+        return data
+    data.pop("degraded", None)
+    if data.get("scope") is None:
+        data["scope"] = "motiv"
+    if data.get("act") is None:
+        data["act"] = "off_topic" if data.get("scope") == "off_topic" else "new_request"
+    requests = data.get("requests")
+    requests = requests if isinstance(requests, list) else []
+    cleaned = []
+    for item in requests[:3]:
+        if not isinstance(item, dict):
+            continue
+        item = dict(item)
+        item["slots"] = _clean_model_slots(item.get("slots"))
+        reference = item.setdefault("refers_to", None)
+        if reference is not None and (not isinstance(reference, str)
+                                      or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", reference)):
+            item["refers_to"] = None
+        if item.get("needs_articles") is None:
+            item["needs_articles"] = False
+        cleaned.append(item)
+    if data.get("act") == "off_topic":
+        data["scope"], data["act"], cleaned = "off_topic", "off_topic", []
+    elif data.get("scope") == "off_topic":
+        data["act"], cleaned = "off_topic", []
+    elif data.get("act") == "social" and cleaned:
+        data["act"] = "new_request"
+    data["requests"] = cleaned
+    return data
+
+
 def _validate_model(text: str, turn: TurnInput) -> Understanding:
     if len(text) > 5000:
         raise ValueError("oversized dialog interpretation")
@@ -772,8 +890,7 @@ def _validate_model(text: str, turn: TurnInput) -> Understanding:
         # The legacy prompt used to ask for "unclear"; accept it as an empty request.
         data = {"scope": "motiv", "act": "new_request",
                 "requests": data.get("requests") if isinstance(data.get("requests"), list) else []}
-    if isinstance(data, dict):
-        data.setdefault("requests", [])
+    data = _clean_model_payload(data)
     result = Understanding.model_validate(data)
     context = turn.context
     pending = context.pending
@@ -803,6 +920,11 @@ def _validate_model_request(candidate: TopicRequest, turn: TurnInput, act, focus
         raise ValueError("unknown dialog reference")
     if intent and INTENT_TOPIC[intent] != topic and not (intent == Intent.NO_CONNECTION and topic == "calls"):
         raise ValueError("inconsistent dialog route")
+    if topic in {"connection", "calls"} and slots.destination:
+        # GigaChat sometimes puts the call place into the roaming destination slot.
+        location = _LOCATION_ALIASES.get(_normalized(slots.destination))
+        if location:
+            slots = slots.model_copy(update={"call_location": location, "destination": None})
     user_sources = [turn.text]
     if focus:
         user_sources.extend(value for value in (focus.slots.destination, focus.slots.service_name) if value)
@@ -842,7 +964,15 @@ def _validate_model_request(candidate: TopicRequest, turn: TurnInput, act, focus
         intent = None
     approved = {name: getattr(slots, name) for name in (
         "destination", "charge_ordinal", "day", "symptom", "aspect", "service_name", "step_result",
+        "call_location",
     )}
+    if approved["call_location"]:
+        mentioned_locations = {name for name, pattern in CALL_LOCATIONS.items() if re.search(pattern, text)}
+        prior_location = (focus.slots.call_location
+                          if focus and focus.topic in {"connection", "calls"}
+                          and act in {"followup", "clarify_answer", "correction"} else None)
+        if approved["call_location"] not in mentioned_locations and approved["call_location"] != prior_location:
+            approved["call_location"] = None
     # The model can choose how to look up evidence. Payment, time ranges, and troubleshooting state stay server-owned.
     if topic == "services" and intent is None:
         approved["service_view"] = slots.service_view
@@ -854,7 +984,8 @@ def _validate_model_request(candidate: TopicRequest, turn: TurnInput, act, focus
 
 
 def _same_request(left: TopicRequest, right: TopicRequest) -> bool:
-    if left.topic != right.topic and not (left.intent and left.intent == right.intent):
+    same_family = {left.topic, right.topic} <= {"connection", "calls"}
+    if left.topic != right.topic and not same_family and not (left.intent and left.intent == right.intent):
         return False
     coarse_intent = left.intent is None or right.intent is None
     if not coarse_intent and left.intent != right.intent:
@@ -935,6 +1066,7 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
     if timeout <= 0:
         return _inherit(turn, local)
     context = clean_context(turn.context).model_dump(mode="json")
+    context.pop("last_card", None)
     for fact in context["fact_refs"]:
         fact.pop("display_value")
     payload = {
@@ -997,7 +1129,10 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
     if local.requests and local.act == "new_request":
         topics = {item.topic for item in local.requests}
         prior = {item.topic for item in (turn.context.focus, *turn.context.related) if item}
-        candidates = [item for item in candidates if item.topic in topics or item.topic not in prior]
+        # Keep a model request that enriches the same request the local rules already found,
+        # even when the model named the neighbouring topic (connection vs calls).
+        candidates = [item for item in candidates if item.topic in topics or item.topic not in prior
+                      or any(_same_request(known, item) for known in local.requests)]
     requests = _merge_requests(local.requests, candidates)
     act = local.act if local.act in {"operator_request", "clarify_answer", "followup"} or local.requests and proposed.act in {
         "social", "off_topic", "operator_request",
@@ -1336,6 +1471,8 @@ def _fallback_text(turn: TurnInput, understood: Understanding, evidence: Evidenc
         text = _short(turn.text)
         if "спасибо" in text or "благодарю" in text:
             return "Пожалуйста! Если появится ещё вопрос, напишите."
+        if REASSURANCE.search(text) and not SERVICE_CUE.search(text):
+            return "Отлично! Если что-то изменится или появятся вопросы — напишите."
         if text in {"до свидания", "пока"}:
             return "До свидания!"
         return ("Я ассистент поддержки МОТИВ. Могу помочь с интернетом, тарифом, "
@@ -1398,10 +1535,27 @@ def _append_buttons(buttons: list[dict], candidates) -> None:
             buttons.append(button)
 
 
+def _card_key(event: dict) -> str:
+    payload = json.dumps([event.get("title"), event.get("rows") or []],
+                         ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _card_mentioned(event: dict, text: str) -> bool:
+    """Whether the answer already repeats the values shown in the card."""
+    normalized = _normalized(text)
+    rows = [_normalized(str(row.get("value") or "")) for row in event.get("rows") or ()]
+    return any(row and row in normalized for row in rows)
+
+
 def _answer_events(answer: RenderedAnswer, evidence: EvidenceBundle, step: ServerStep | None,
-                   outcome: Outcome) -> list[dict]:
+                   outcome: Outcome, *, previous_card: str | None = None) -> tuple[list[dict], str | None]:
     buttons = list(step.buttons) if step else []
     cards = []
+    seen_cards = set()
+    emitted_cards = []
+    had_card = False
+    in_guiding_step = bool(step and step.detail.kind in {"ask", "advise"})
     for event in evidence.events:
         if event.get("type") == "message":
             candidates = event.get("buttons") or ()
@@ -1410,13 +1564,23 @@ def _answer_events(answer: RenderedAnswer, evidence: EvidenceBundle, step: Serve
                               and _short(button.get("label") or "") not in {"помогло", "не помогло"}]
             _append_buttons(buttons, candidates)
         elif event.get("type") == "card":
+            had_card = True
+            card_key = _card_key(event)
+            repeated = card_key == previous_card
+            if card_key in seen_cards or (repeated and (in_guiding_step or _card_mentioned(event, answer.text))):
+                # Never repeat a card inside one turn. Across turns, drop the previous
+                # card when the reply is a question/instruction or already repeats its values.
+                continue
+            seen_cards.add(card_key)
+            emitted_cards.append(card_key)
             card_buttons = []
             _append_buttons(card_buttons, event.get("buttons"))
             cards.append({
                 "type": "card", "title": event["title"], "rows": event["rows"],
                 **({"buttons": card_buttons} if card_buttons else {}),
             })
-    return [message(answer.text, buttons, outcome=outcome), *cards]
+    active_card = emitted_cards[-1] if emitted_cards else (previous_card if had_card else None)
+    return [message(answer.text, buttons, outcome=outcome), *cards], active_card
 
 
 def _handoff_event(turn: TurnInput, context: TurnContext, answer: RenderedAnswer) -> dict:
@@ -1538,7 +1702,12 @@ async def run_turn(
         ), ports, deadline)
 
     if handoff:
-        events = _answer_events(answer, evidence, None, "handoff") if for_evidence else []
+        if for_evidence:
+            events, active_card = _answer_events(
+                answer, evidence, None, "handoff", previous_card=turn.context.last_card)
+        else:
+            events, active_card = [], None
+        context = context.model_copy(update={"last_card": active_card})
         events.append(_handoff_event(turn, context, answer))
         return DialogResult(events, context, "handoff")
     if understood.scope == "off_topic":
@@ -1554,4 +1723,7 @@ async def run_turn(
         outcome = "needs_input"
     else:
         outcome = "answered"
-    return DialogResult(_answer_events(answer, evidence, step, outcome), context, outcome)
+    events, active_card = _answer_events(
+        answer, evidence, step, outcome, previous_card=turn.context.last_card)
+    context = context.model_copy(update={"last_card": active_card})
+    return DialogResult(events, context, outcome)
