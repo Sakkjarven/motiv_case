@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
@@ -6,6 +9,7 @@ from unittest.mock import patch
 import httpx
 
 from agent import main
+from agent.db import Database
 from agent.intent_classifier import IntentClassifier
 from test_billing_domain import profile, offer
 
@@ -68,3 +72,79 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
         r, _, calls = await self.request({'message': 'Баланс', 'topic': 'internet'}, profile())
         self.assertEqual(r.status_code, 422)
         self.assertEqual(calls, [])
+
+
+class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_store_session_bound_turn_with_live_profile_shape(self):
+        class Stand:
+            async def token_password(self, username, password):
+                return SimpleNamespace(
+                    access_token=f"account-{username}", refresh_token=None, expires_in=600,
+                )
+
+            async def get_profile(self, token):
+                return SimpleNamespace(owner_id=token.removeprefix("account-"))
+
+        fixture = Path(__file__).resolve().parents[1] / "agent/tests/fixtures/profile_status3.json"
+        data = json.loads(fixture.read_text(encoding="utf-8"))
+        bearers = []
+
+        class Reader:
+            async def read_profile(self):
+                return data
+
+        @asynccontextmanager
+        async def open_reads(_base_url, bearer):
+            bearers.append(bearer)
+            yield Reader()
+
+        origin = {"Origin": "http://localhost:3000"}
+        credentials = {"username": "9000000003", "password": "test-password"}
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "chat.db")
+            app = main.create_app(stand=Stand(), db=database, cookie_secure=False)
+            try:
+                with patch.object(main, "open_stand_reads", open_reads), patch.object(
+                    main, "classifier", IntentClassifier(use_llm=False),
+                ):
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+                    ) as owner, httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+                    ) as other:
+                        login = await owner.post("/api/session/login", json=credentials, headers=origin)
+                        self.assertEqual(login.status_code, 200)
+                        self.assertNotIn("refresh_token", login.json())
+                        created = await owner.post("/api/conversations", json={}, headers=origin)
+                        self.assertEqual(created.status_code, 200)
+                        conversation_id = created.json()["id"]
+                        other_login = await other.post(
+                            "/api/session/login", json={**credentials, "username": "9000000008"}, headers=origin,
+                        )
+                        self.assertEqual(other_login.status_code, 200)
+                        payload = {"topic": "internet", "conversation_id": conversation_id}
+                        foreign = await other.post("/api/chat", json=payload, headers=origin)
+                        self.assertEqual(foreign.status_code, 404)
+                        denied = await owner.post(
+                            "/api/chat", json=payload, headers={"Origin": "https://untrusted.invalid"},
+                        )
+                        self.assertEqual(denied.status_code, 403)
+                        self.assertEqual(bearers, [])
+                        stream = await owner.post(
+                            "/api/chat", json=payload, headers={**origin, "Authorization": "Bearer account-9000000008"},
+                        )
+                        self.assertEqual(stream.status_code, 200)
+                        events = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")]
+                        self.assertEqual(events[0]["type"], "status")
+                        card = next(event for event in events if event["type"] == "card")
+                        self.assertEqual(card["buttons"][0]["amount"], 193.01)
+                        self.assertEqual(bearers, ["Bearer account-9000000003"])
+                        reopened = await owner.get(f"/api/conversations/{conversation_id}")
+                        self.assertEqual(reopened.status_code, 200)
+                        history = reopened.json()["messages"]
+                        self.assertEqual([item["role"] for item in history], ["assistant", "user", "assistant"])
+                        self.assertEqual(history[1]["content"], "Не работает интернет")
+                        self.assertIn("193,01", history[2]["content"])
+                        self.assertNotIn("buttons", history[2])
+            finally:
+                database.close()

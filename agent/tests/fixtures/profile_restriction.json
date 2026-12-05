@@ -1,0 +1,377 @@
+{
+ "billing": {
+  "tariff": {
+   "tariffPlan": {
+    "id": 26,
+    "name": "Свой тариф Свердловская",
+    "lastChargeDate": "20.11.2026",
+    "nextChargeDate": "20.12.2026"
+   },
+   "hasCodeword": false
+  },
+  "balance": [
+   {
+    "type_id": 1,
+    "type_name": "Основной баланс",
+    "sum": 212.4
+   }
+  ],
+  "services": {
+   "service": [
+    {
+     "id": 1244,
+     "name": "МИ",
+     "fullName": "Мобильный интернет",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1304,
+     "name": "ПSMS",
+     "fullName": "Прием SMS",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 2,
+     "name": "ПЕРSMS",
+     "fullName": "Передача SMS",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 5,
+     "name": "Р",
+     "fullName": "Роуминг",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 7,
+     "name": "АОН",
+     "fullName": "АОН",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1256,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Телефония Вх.",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Телефония Исх.",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 4,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Международная связь",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1257,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Междугородная связь",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1809,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Передача MMS",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 2060,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Прием MMS",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1682,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Удержание вызова",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 114,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Ожидание вызова",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1825,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Информирование об окончании средств на балансе",
+     "startDate": "28.10.2025",
+     "is_blocked": false
+    },
+    {
+     "id": 1700,
+     "name": "нет сокр. имени услуги",
+     "fullName": "Свой тариф Свердловская",
+     "startDate": "16.05.2026",
+     "is_blocked": false
+    }
+   ],
+   "ownTariffService": [
+    {
+     "id": 2086,
+     "name": "ВКД",
+     "fullName": "Везде как дома (параметр Своего тарифа)",
+     "startDate": "16.05.2026",
+     "is_blocked": false
+    },
+    {
+     "id": 1910,
+     "name": "ИП",
+     "fullName": "Интернет-пакет (Свой Тариф)",
+     "startDate": "16.05.2026",
+     "is_blocked": false
+    }
+   ]
+  },
+  "payment": [
+   {
+    "type": "Система быстрых платежей",
+    "sum": "300",
+    "date": "(17.11.26)"
+   },
+   {
+    "type": "Банковская карта",
+    "sum": "500",
+    "date": "(19.10.26)"
+   }
+  ],
+  "resourcePack": [
+   {
+    "balanceId": 29,
+    "volume": 40,
+    "nominal": 100,
+    "unit_id": 2,
+    "unit_name": "SMS",
+    "isServMain": false
+   },
+   {
+    "balanceId": 18,
+    "volume": 120,
+    "nominal": 300,
+    "unit_id": 1,
+    "unit_name": "Мин",
+    "isServMain": true
+   },
+   {
+    "balanceId": 16,
+    "volume": 25.4,
+    "nominal": 40,
+    "unit_id": 3,
+    "unit_name": "Гб",
+    "isServMain": true
+   }
+  ]
+ },
+ "roaming": {
+  "roaming_type": "L",
+  "tariff": {
+   "id": 26,
+   "name": "Свой_тариф",
+   "constructor": {
+    "min": "300",
+    "social_network_unlim": false,
+    "motiv_voice_unlim": false,
+    "data_unlim": false,
+    "router": true,
+    "ivi": false,
+    "youtube_unlim": false,
+    "home_region_checked": true,
+    "motiv_tv": false,
+    "start": false,
+    "abon": "313"
+   }
+  },
+  "options": [
+   {
+    "option": "service",
+    "id": 1910,
+    "show_blocked": false,
+    "name": "Интернет",
+    "notice": "Интернет-пакет (Свой Тариф)",
+    "type": "DATA",
+    "primary": false
+   }
+  ],
+  "charge_date": "2026-12-20"
+ },
+ "owner": {
+  "msisdn": "9000000001",
+  "full_name": "Соколова Анна Игоревна",
+  "region": {
+   "id": 1,
+   "name": "Свердловская область"
+  }
+ },
+ "detalization": {
+  "categories": [
+   {
+    "id": 3,
+    "name": "абонентская плата",
+    "sum": 939.0
+   },
+   {
+    "id": 4,
+    "name": "SMS",
+    "sum": 0.0
+   },
+   {
+    "id": 5,
+    "name": "роуминг и межгород",
+    "sum": 13.0
+   },
+   {
+    "id": 6,
+    "name": "услуги",
+    "sum": 0.0
+   }
+  ],
+  "operations": [
+   {
+    "date": "2026-11-23T18:12:05",
+    "category_id": 4,
+    "type": "sms",
+    "number": "89000000000",
+    "duration": 1,
+    "price": 0.0
+   },
+   {
+    "date": "2026-11-20T00:00:00",
+    "category_id": 3,
+    "type": "fee",
+    "name": "Свой тариф Свердловская",
+    "duration": 1,
+    "price": 313.0
+   },
+   {
+    "date": "2026-11-12T08:57:48",
+    "category_id": 5,
+    "type": "call",
+    "number": "84952000000",
+    "duration": 34,
+    "price": 13.0
+   },
+   {
+    "date": "2026-10-21T00:00:00",
+    "category_id": 3,
+    "type": "fee",
+    "name": "Свой тариф Свердловская",
+    "duration": 1,
+    "price": 313.0
+   },
+   {
+    "date": "2026-09-21T00:00:00",
+    "category_id": 3,
+    "type": "fee",
+    "name": "Свой тариф Свердловская",
+    "duration": 1,
+    "price": 313.0
+   }
+  ]
+ },
+ "regional_restriction": true,
+ "available_services": [
+  {
+   "id": 1244,
+   "name": "Мобильный интернет",
+   "price_rub": 0.0,
+   "period": "бесплатно",
+   "conditions": "Базовая услуга доступа в интернет.",
+   "is_active": true,
+   "can_activate": false,
+   "can_deactivate": true
+  },
+  {
+   "id": 1740,
+   "name": "Пакет интернета 3 ГБ",
+   "price_rub": 230.0,
+   "period": "разово",
+   "conditions": "3 ГБ добавляются к остатку и действуют до даты следующего списания абонплаты.",
+   "is_active": false,
+   "can_activate": true,
+   "can_deactivate": false
+  },
+  {
+   "id": 1249,
+   "name": "Досрочная перезагрузка тарифа",
+   "price_rub": 313.0,
+   "period": "разово",
+   "conditions": "Списывается абонплата, пакеты минут, SMS и ГБ обновляются, дата списания сдвигается.",
+   "is_active": false,
+   "can_activate": true,
+   "can_deactivate": false
+  },
+  {
+   "id": 2027,
+   "name": "Доступный интернет",
+   "price_rub": 0.0,
+   "period": "бесплатно",
+   "conditions": "Работают только Госуслуги и ВКонтакте. Отключение бесплатное.",
+   "is_active": false,
+   "can_activate": true,
+   "can_deactivate": false
+  },
+  {
+   "id": 5,
+   "name": "Роуминг",
+   "price_rub": 0.0,
+   "period": "бесплатно",
+   "conditions": "Звонки и интернет в поездках по тарифам роуминга.",
+   "is_active": true,
+   "can_activate": false,
+   "can_deactivate": true
+  },
+  {
+   "id": 113,
+   "name": "Переадресация",
+   "price_rub": 12.0,
+   "period": "в месяц",
+   "conditions": "Переадресация вызовов на другой номер.",
+   "is_active": false,
+   "can_activate": true,
+   "can_deactivate": false
+  },
+  {
+   "id": 2101,
+   "name": "Мелодия вместо гудка",
+   "price_rub": 3.0,
+   "period": "в сутки",
+   "conditions": "Мелодия для звонящих вместо гудка.",
+   "is_active": false,
+   "can_activate": true,
+   "can_deactivate": false
+  },
+  {
+   "id": 2102,
+   "name": "Контент-подписка «Гороскоп дня»",
+   "price_rub": 15.0,
+   "period": "в сутки",
+   "conditions": "Ежедневная SMS с гороскопом.",
+   "is_active": false,
+   "can_activate": false,
+   "can_deactivate": false
+  }
+ ],
+ "payment_limit": {
+  "limit_rub": 15000.0,
+  "topped_up_rub": 0.0,
+  "left_rub": 15000.0
+ }
+}

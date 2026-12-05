@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-export default function ChatHistoryPanel({ chats, currentId, busy, onClose, onNew, onSelect, onRename, onDelete, onOperator }) {
+export default function ChatHistoryPanel({
+  chats, currentId, busy, loading, error, operatorDisabled,
+  onClose, onNew, onSelect, onRename, onDelete, onOperator, onRetry,
+}) {
   const [menu, setMenu] = useState(null);
   const [rename, setRename] = useState(null);
   const [deleting, setDeleting] = useState(null);
@@ -30,7 +33,12 @@ export default function ChatHistoryPanel({ chats, currentId, busy, onClose, onNe
           <button ref={closeRef} type="button" className="chat-icon-btn" onClick={close}
             aria-label="Закрыть историю">×</button>
         </div>
-        {chats.length === 0 && <p className="chat-history-note">Здесь появятся ваши диалоги.</p>}
+        {loading && <p className="chat-history-note" role="status">Загружаем историю…</p>}
+        {error && <>
+          <p className="form-err" role="alert">{error}</p>
+          <button type="button" className="sheet-row" disabled={busy || loading} onClick={onRetry}>Обновить список</button>
+        </>}
+        {!loading && !error && chats.length === 0 && <p className="chat-history-note">Здесь появятся ваши диалоги.</p>}
         <ul className="chat-history-list">
           {chats.map((chat) => (
             <li className="chat-history-entry" key={chat.id}>
@@ -53,9 +61,9 @@ export default function ChatHistoryPanel({ chats, currentId, busy, onClose, onNe
                 </div>
               )}
               {rename?.id === chat.id && (
-                <form className="chat-history-editor" onSubmit={(event) => {
+                <form className="chat-history-editor" onSubmit={async (event) => {
                   event.preventDefault();
-                  if (rename.title.trim()) { onRename(chat.id, rename.title.trim()); setRename(null); }
+                  if (rename.title.trim() && await onRename(chat.id, rename.title.trim())) setRename(null);
                 }}>
                   <input aria-label="Название чата" maxLength={70} value={rename.title} autoFocus
                     onChange={(event) => setRename({ id: chat.id, title: event.target.value })} />
@@ -67,7 +75,7 @@ export default function ChatHistoryPanel({ chats, currentId, busy, onClose, onNe
                 <div className="chat-history-editor">
                   <span>Удалить этот диалог?</span>
                   <button type="button" disabled={busy} className="chat-history-danger"
-                    onClick={() => { onDelete(chat.id); setDeleting(null); }}>Удалить</button>
+                    onClick={async () => { if (await onDelete(chat.id)) setDeleting(null); }}>Удалить</button>
                   <button type="button" onClick={() => setDeleting(null)}>Отмена</button>
                 </div>
               )}
@@ -75,7 +83,8 @@ export default function ChatHistoryPanel({ chats, currentId, busy, onClose, onNe
           ))}
         </ul>
         <button type="button" className="msg-action-btn chat-history-new" disabled={busy} onClick={onNew}>Новый чат</button>
-        <button type="button" className="sheet-row chat-history-operator" disabled={busy} onClick={onOperator}>Позвать оператора</button>
+        <button type="button" className="sheet-row chat-history-operator" disabled={busy || operatorDisabled}
+          onClick={onOperator}>Позвать оператора</button>
       </aside>
     </div>
   );

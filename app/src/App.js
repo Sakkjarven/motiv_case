@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import StatusBar from './components/StatusBar';
 import TabBar from './components/TabBar';
 import AccountMenu from './components/AccountMenu';
@@ -8,13 +8,15 @@ import SupportScreen from './screens/SupportScreen';
 import ChatScreen from './screens/ChatScreen';
 import LoginScreen from './screens/LoginScreen';
 import ProfileDetailsScreen from './screens/ProfileDetailsScreen';
-import { getSession, getProfile, getToken } from './stand';
+import { getProfile, restoreSession } from './stand';
 import { proactiveHint } from './agent';
 import { chatPreview, previewProfile } from './chatPreview';
 
 // Макет приложения Мотива: Главная (данные со стенда), Поддержка, чат с агентом.
 export default function App() {
-  const [authed, setAuthed] = useState(() => !chatPreview && !!getSession());
+  const [authed, setAuthed] = useState(false);
+  const [restoring, setRestoring] = useState(!chatPreview);
+  const [sessionError, setSessionError] = useState('');
   const [previewSubscriber, setPreviewSubscriber] = useState(null);
   const [screen, setScreen] = useState('home');
   const [prev, setPrev] = useState('home');
@@ -25,6 +27,29 @@ export default function App() {
   const [menu, setMenu] = useState(false);
   const [topUp, setTopUp] = useState(false);
   const [chatStarted, setChatStarted] = useState(false);
+  const profileRequest = useRef(null);
+
+  const clearAccount = useCallback(() => {
+    profileRequest.current?.abort();
+    setAuthed(false);
+    setProfile(null);
+    setHint(null);
+    setScreen('home');
+    setChatStarted(false);
+    setSeed(null);
+    setMenu(false);
+    setTopUp(false);
+  }, []);
+
+  useEffect(() => {
+    if (chatPreview) return;
+    let active = true;
+    restoreSession()
+      .then((session) => { if (active) setAuthed(Boolean(session)); })
+      .catch((error) => { if (active) setSessionError(error.message); })
+      .finally(() => { if (active) setRestoring(false); });
+    return () => { active = false; };
+  }, []);
 
   const loadProfile = useCallback(() => {
     setProfileError('');
@@ -33,22 +58,42 @@ export default function App() {
       setProfile(sample);
       return Promise.resolve(sample);
     }
-    return getProfile()
-      .then((p) => { setProfile(p); return p; })
+    profileRequest.current?.abort();
+    const request = new AbortController();
+    profileRequest.current = request;
+    return getProfile(request.signal)
+      .then((p) => {
+        if (request.signal.aborted) return null;
+        setProfile(p);
+        return p;
+      })
       .catch((e) => {
-        if (e.status === 401) { setAuthed(false); return null; }
+        if (request.signal.aborted || e.name === 'AbortError') return null;
+        if (e.status === 401) { clearAccount(); return null; }
         setProfileError(e.message);
         return null;
+      })
+      .finally(() => {
+        if (profileRequest.current === request) profileRequest.current = null;
       });
-  }, [previewSubscriber]);
+  }, [clearAccount, previewSubscriber]);
 
   useEffect(() => {
     if (!authed) return;
     setProfile(null);
     setHint(null);
+    const request = new AbortController();
     loadProfile().then((p) => {
-      if (p && !chatPreview) proactiveHint({ profile: p, token: getToken() }).then(setHint).catch(() => {});
+      if (p && !chatPreview && !request.signal.aborted) {
+        proactiveHint({ signal: request.signal }).then((value) => {
+          if (!request.signal.aborted) setHint(value);
+        });
+      }
     });
+    return () => {
+      request.abort();
+      profileRequest.current?.abort();
+    };
   }, [authed, loadProfile]);
 
   // Вернулись со страницы оплаты (или из «телефона абонента») — подтягиваем свежий профиль.
@@ -67,7 +112,7 @@ export default function App() {
     setScreen('chat');
     window.history.pushState({ screen: 'chat' }, '');
   };
-  const logout = () => { setAuthed(false); setProfile(null); setScreen('home'); setChatStarted(false); setSeed(null); };
+  const consumeSeed = useCallback(() => setSeed(null), []);
 
   useEffect(() => {
     if (screen !== 'chat') return undefined;
@@ -81,8 +126,10 @@ export default function App() {
       <div className="frame">
         <div className="screen">
           <StatusBar />
-          {!authed && <LoginScreen onLogin={(msisdn) => {
+          {restoring && <div className="screen-body"><p className="version" role="status">Проверяем сессию…</p></div>}
+          {!restoring && !authed && <LoginScreen sessionError={sessionError} onLogin={(msisdn) => {
             if (chatPreview) setPreviewSubscriber(msisdn);
+            setSessionError('');
             setScreen('home'); setAuthed(true);
           }} />}
           {authed && chatPreview && <div className="app-preview-note">Предпросмотр · тестовые данные</div>}
@@ -106,7 +153,8 @@ export default function App() {
           {authed && chatStarted && (
             <div className="chat-page" hidden={screen !== 'chat'}>
               <ChatScreen active={screen === 'chat'} seed={seed}
-                onConsumeSeed={() => setSeed(null)} onBack={() => window.history.back()} onProfileChanged={loadProfile} />
+                onConsumeSeed={consumeSeed} onBack={() => window.history.back()} onProfileChanged={loadProfile}
+                onSessionExpired={clearAccount} />
             </div>
           )}
           {authed && screen !== 'chat' && <TabBar active={screen} onNavigate={setScreen} />}
@@ -119,7 +167,7 @@ export default function App() {
               </div>
             </div>
           ) : <TopUpSheet onClose={() => setTopUp(false)} onDone={() => { setTopUp(false); loadProfile(); }} />)}
-          {menu && <AccountMenu preview={chatPreview} onClose={() => setMenu(false)} onChanged={loadProfile} onLogout={() => { setMenu(false); logout(); }} />}
+          {menu && <AccountMenu preview={chatPreview} onClose={() => setMenu(false)} onChanged={loadProfile} onLogout={clearAccount} />}
         </div>
       </div>
     </div>

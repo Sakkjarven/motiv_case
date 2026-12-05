@@ -7,13 +7,17 @@ from decimal import Decimal
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if __package__:
+    from . import conversations, session_routes
+    from .db import Database
+    from .sessions import SessionService, SessionStore
+    from .stand_client import StandClient
     from .intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
     from .read_policy import asks_for_external_subscriber, plan_reads
     from .stand_reads import StandProtocolError, is_bearer, open_stand_reads
@@ -21,6 +25,11 @@ if __package__:
     from .chat_scenarios import internet_events, charge_events, message, card, operator_button
     from .domain.billing import extract_billing, format_money
 else:
+    import conversations
+    import session_routes
+    from db import Database
+    from sessions import SessionService, SessionStore
+    from stand_client import StandClient
     from intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
     from read_policy import asks_for_external_subscriber, plan_reads
     from stand_reads import StandProtocolError, is_bearer, open_stand_reads
@@ -30,13 +39,11 @@ else:
 
 
 STAND_URL = os.getenv("STAND_URL") or "http://localhost:8080"
-ORIGINS = [item.strip() for item in os.getenv(
-    "AGENT_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
-).split(",") if item.strip() and item.strip() != "*"]
-app = FastAPI(title="Агент МОТИВ")
-app.add_middleware(
-    CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"],
-)
+ORIGINS = tuple(item.strip() for item in os.getenv(
+    "APP_ORIGINS",
+    os.getenv("AGENT_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
+).split(",") if item.strip() and item.strip() != "*")
+router = APIRouter()
 
 classifier = IntentClassifier()
 logger = logging.getLogger(__name__)
@@ -59,6 +66,7 @@ class ChatIn(BaseModel):
     message: str | None = Field(default=None, min_length=1, max_length=2000)
     topic: Literal["internet", "calls", "charges", "other"] | None = None
     history: list[HistoryItem] = Field(default_factory=list, max_length=20)
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def one_input(self):
@@ -69,40 +77,8 @@ class ChatIn(BaseModel):
         return self
 
 
-class TokenIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    grant_type: Literal["password", "refresh_token"]
-    username: str | None = Field(default=None, max_length=32)
-    password: str | None = Field(default=None, max_length=256)
-    refresh_token: str | None = Field(default=None, max_length=8192)
-
-
-@app.post("/session/token")
-async def session_token(body: TokenIn):
-    """Keep team credentials server-side; only subscriber tokens reach the UI."""
-    params = body.model_dump(exclude_none=True)
-    required = ("username", "password") if body.grant_type == "password" else ("refresh_token",)
-    if not all(params.get(key) for key in required):
-        raise HTTPException(422, "Не заполнены данные входа.")
-    client_id, secret = os.getenv("CLIENT_ID", ""), os.getenv("CLIENT_SECRET", "")
-    if not client_id or not secret:
-        raise HTTPException(503, "Доступ команды не настроен на сервере.")
-    try:
-        async with httpx.AsyncClient(base_url=_validate_base_url(STAND_URL), timeout=15, trust_env=False) as client:
-            response = await client.post("/oauth/token", data=params, auth=(client_id, secret))
-        if not response.is_success:
-            return JSONResponse(status_code=response.status_code, content={"code": 10110, "message": "Вход не выполнен. Проверьте номер и пароль или войдите заново."})
-        data = response.json()
-        if not isinstance(data, dict) or not data.get("access_token"):
-            raise ValueError("Invalid token response")
-        return {key: data[key] for key in ("access_token", "refresh_token", "expires_in", "token_type") if key in data}
-    except (httpx.RequestError, StandProtocolError, ValueError):
-        raise HTTPException(503, "Стенд авторизации сейчас недоступен.") from None
-
-
-@app.exception_handler(RequestValidationError)
 async def invalid_chat_input(_request, _exc):
-    return JSONResponse(status_code=422, content={"detail": "Проверьте формат сообщения и истории чата."})
+    return JSONResponse(status_code=422, content={"detail": "Проверьте формат запроса."})
 
 
 def sse(event: dict) -> str:
@@ -166,9 +142,15 @@ def _profile_rows(profile: dict, intents: tuple[Intent, ...]) -> list[dict]:
     return rows
 
 
+def _input_text(msg: ChatIn) -> str:
+    return msg.message or {
+        "internet": "Не работает интернет", "calls": "Нет сети",
+        "charges": "За что списали деньги", "other": "Здравствуйте",
+    }[msg.topic]
+
+
 async def handle(msg: ChatIn, bearer: str):
-    text = msg.message or {"internet": "Не работает интернет", "calls": "Нет сети",
-                           "charges": "За что списали деньги", "other": "Здравствуйте"}[msg.topic]
+    text = _input_text(msg)
     if asks_for_external_subscriber(text):
         yield {"type": "message", "text": FOREIGN_REPLY}
         return
@@ -185,7 +167,7 @@ async def handle(msg: ChatIn, bearer: str):
             facts = extract_billing(await stand.read_profile())
         balance = format_money(facts.balance_kopecks) if facts.balance_kopecks is not None else "не подтверждён"
         yield {"type": "handoff", "summary": "Обращение требует оператора. Текущий баланс: " + balance,
-               "question": _text(text, 500), "checked": ["Профиль текущего абонента"], "intent": "operator_requested"}
+               "question": _text(conversations.sanitize_replika(text), 500), "checked": ["Профиль текущего абонента"], "intent": "operator_requested"}
         return
     classify_text = {"Остатки ГБ, минут и SMS": "Сколько осталось ГБ, минут и SMS",
                      "Добавить интернет": "Подключить пакет интернета",
@@ -281,33 +263,113 @@ async def handle(msg: ChatIn, bearer: str):
         yield message("Не удалось подтвердить ответ по доступным данным. Уточните вопрос.", [operator_button()])
 
 
-@app.post("/chat")
-async def chat(body: ChatIn, authorization: str | None = Header(default=None)):
+
+def _answer_text(event: dict) -> str:
+    if event["type"] == "message":
+        return event["text"]
+    if event["type"] == "card":
+        parts = [event["title"]]
+        parts += [f"{row['label']}: {row['value']}" for row in event["rows"]]
+        return "\n".join(parts)
+    if event["type"] == "handoff":
+        return "Обращение подготовлено для передачи оператору."
+    return ""
+
+
+@router.post("/chat")
+async def chat(body: ChatIn, request: Request, authorization: str | None = Header(default=None)):
+    session = None
+    conversation_id = body.conversation_id
+    repo = request.app.state.conversations
+    if conversation_id is not None or request.cookies.get(session_routes.COOKIE_NAME):
+        session_routes.check_csrf(request)
+        session = await session_routes.require_session(request)
+        authorization = f"Bearer {session.access_token}"
     if not is_bearer(authorization):
         raise HTTPException(status_code=401, detail="Требуется активная сессия абонента.")
 
+    if conversation_id is not None:
+        detail = await repo.get(session.owner_id, conversation_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Диалог не найден")
+        body = body.model_copy(update={"history": [
+            HistoryItem(role=item.role, content=item.content[:1000])
+            for item in detail.messages[-20:]
+        ]})
+
     async def stream():
+        answers = []
         try:
             async for event in handle(body, authorization):
+                if conversation_id is not None:
+                    text = _answer_text(event)
+                    if text:
+                        answers.append(text)
                 yield sse(event)
+            if conversation_id is not None and answers:
+                await repo.append_turn(
+                    session.owner_id, conversation_id, _input_text(body), "\n\n".join(answers)[:4000],
+                )
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
-            message = "Войдите в приложение снова." if code in {401, 403} else "Стенд не подтвердил данные. Попробуйте позже."
-            yield sse({"type": "error", "text": message})
+            text = "Войдите в приложение снова." if code in {401, 403} else "Стенд не подтвердил данные. Попробуйте позже."
+            yield sse({"type": "error", "text": text})
         except (httpx.RequestError, StandProtocolError):
             yield sse({"type": "error", "text": "Данные сейчас недоступны. Попробуйте позже."})
         except Exception as exc:
             logger.warning("chat_failed", extra={"error_type": type(exc).__name__})
             yield sse({"type": "error", "text": "Не удалось обработать запрос. Попробуйте ещё раз."})
 
-    return StreamingResponse(stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
-@app.post("/chat/proactive")
-async def proactive(authorization: str = Header(...)):
+@router.post("/chat/proactive")
+async def proactive():
     return None
 
 
-@app.get("/health")
+@router.get("/health")
 def health():
     return {"ok": True}
+
+
+def create_app(
+    stand: StandClient | None = None,
+    db: Database | None = None,
+    cookie_secure: bool | None = None,
+) -> FastAPI:
+    app = FastAPI(title="Агент МОТИВ")
+    app.add_middleware(
+        CORSMiddleware, allow_origins=ORIGINS, allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+    app.add_exception_handler(RequestValidationError, invalid_chat_input)
+    db = db or Database(os.getenv("DATABASE_PATH", "agent.db"))
+    stand_verify = os.getenv("STAND_VERIFY", "").strip()
+    stand = stand or StandClient(
+        base_url=_validate_base_url(STAND_URL),
+        client_id=os.getenv("CLIENT_ID", ""),
+        client_secret=os.getenv("CLIENT_SECRET", ""),
+        verify=stand_verify or True,
+    )
+    app.state.db = db
+    app.state.stand = stand
+    app.state.session_service = SessionService(SessionStore(db), stand)
+    app.state.conversations = conversations.SqliteConversationRepository(db)
+    app.state.allowed_origins = ORIGINS
+    app.state.cookie_secure = (
+        os.getenv("SESSION_COOKIE_SECURE", "").strip().lower() in {"1", "true", "yes", "on"}
+        if cookie_secure is None else cookie_secure
+    )
+    for prefix in ("", "/api"):
+        app.include_router(router, prefix=prefix)
+        app.include_router(session_routes.router, prefix=prefix)
+        app.include_router(conversations.router, prefix=prefix)
+    return app
+
+
+app = create_app()

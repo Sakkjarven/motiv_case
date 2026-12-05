@@ -4,10 +4,10 @@ import { TEST_USERS, TEST_PASSWORD, fmtPhone } from '../testUsers';
 import { chatPreview } from '../chatPreview';
 
 // Вход тестового абонента. В настоящем приложении токен приходит в WebView (?token=…).
-export default function LoginScreen({ onLogin }) {
+export default function LoginScreen({ onLogin, sessionError }) {
   const [msisdn, setMsisdn] = useState(TEST_USERS[0][0]);
   const [password, setPassword] = useState(TEST_PASSWORD);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(sessionError || '');
   const [busy, setBusy] = useState(false);
 
   const submit = async (e) => {
