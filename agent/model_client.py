@@ -1,9 +1,12 @@
 """Клиент OpenAI-совместимого API. Для GigaChat ключ обменивается на токен."""
 import asyncio
+import logging
+import math
 import os
 import ssl
 import time
 import uuid
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -15,6 +18,7 @@ LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 GIGACHAT_BASE_URL = "https://api.giga.chat/v1"
 GIGACHAT_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+logger = logging.getLogger(__name__)
 
 
 @cache
@@ -54,7 +58,7 @@ class _GigaChatTokens:
                 data = response.json()
                 token = data["access_token"]
                 expires_at = float(data["expires_at"])
-                if not isinstance(token, str) or not token:
+                if not isinstance(token, str) or not token or not math.isfinite(expires_at):
                     raise ValueError("empty token")
             except (KeyError, TypeError, ValueError) as exc:
                 raise RuntimeError("В ответе GigaChat OAuth отсутствует токен или срок действия.") from exc
@@ -67,32 +71,104 @@ class _GigaChatTokens:
 _gigachat_tokens = _GigaChatTokens()
 
 
-async def llm(messages: list[dict]) -> str:
+@dataclass(frozen=True)
+class TokenUsage:
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    total_tokens: int | None
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    model: str
+    elapsed_ms: float
+    usage: TokenUsage | None
+
+
+def _usage(raw: object) -> TokenUsage | None:
+    if not isinstance(raw, dict):
+        return None
+
+    def count(key: str) -> int | None:
+        value = raw.get(key)
+        return value if type(value) is int and value >= 0 else None
+
+    prompt = count("prompt_tokens")
+    completion = count("completion_tokens")
+    total = count("total_tokens")
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    return TokenUsage(prompt, completion, total) if any(
+        item is not None for item in (prompt, completion, total)
+    ) else None
+
+
+async def complete(messages: list[dict], *, timeout: float = 120, temperature: float = 0.2) -> Completion:
+    started = time.monotonic()
+    status = "error"
+    usage = None
+    model = LLM_MODEL
+    try:
+        # A single deadline covers OAuth and a possible refresh plus retry.
+        async with asyncio.timeout(timeout):
+            data = await _request_completion(messages, timeout, temperature)
+        reply = data["choices"][0]["message"]["content"]
+        if reply is not None and not isinstance(reply, str):
+            raise ValueError("invalid message content")
+        reported_model = data.get("model")
+        if isinstance(reported_model, str) and reported_model.isprintable() and 0 < len(reported_model) <= 128:
+            model = reported_model
+        usage = _usage(data.get("usage"))
+        status = "ok"
+        return Completion(reply or "", model, (time.monotonic() - started) * 1000, usage)
+    except httpx.HTTPStatusError as exc:
+        status = f"http_{exc.response.status_code}"
+        raise RuntimeError(f"Модель вернула HTTP {exc.response.status_code}.") from None
+    except (TimeoutError, httpx.TimeoutException):
+        status = "timeout"
+        raise RuntimeError("Модель не ответила до истечения срока запроса.") from None
+    except httpx.RequestError:
+        raise RuntimeError("Не удалось подключиться к сервису модели.") from None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        status = "invalid_response"
+        raise RuntimeError("Сервис модели вернул некорректный ответ.") from None
+    finally:
+        logger.info("llm_completion", extra={
+            "llm_model": model,
+            "llm_status": status,
+            "llm_elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+            "llm_prompt_tokens": usage.prompt_tokens if usage else None,
+            "llm_completion_tokens": usage.completion_tokens if usage else None,
+            "llm_total_tokens": usage.total_tokens if usage else None,
+        })
+
+
+async def _request_completion(messages: list[dict], timeout: float, temperature: float) -> dict:
     if not LLM_BASE_URL or not LLM_MODEL:
         raise RuntimeError("Задайте LLM_BASE_URL и LLM_MODEL в .env")
     is_gigachat = LLM_BASE_URL == GIGACHAT_BASE_URL
     if is_gigachat and not LLM_API_KEY:
-        raise RuntimeError("Вставьте ключ авторизации из личного кабинета GigaChat в LLM_API_KEY в .env")
+        raise RuntimeError("Задайте ключ авторизации GigaChat в LLM_API_KEY")
 
-    payload = {"model": LLM_MODEL, "messages": messages, "temperature": 0.2}
-    try:
-        async with httpx.AsyncClient(
-            base_url=LLM_BASE_URL,
-            timeout=120,
-            verify=_gigachat_tls() if is_gigachat else True,
-        ) as client:
-            token = await _gigachat_tokens.get(client) if is_gigachat else LLM_API_KEY
-            for attempt in range(2):
-                headers = {"Authorization": f"Bearer {token}"} if token else {}
-                response = await client.post("chat/completions", headers=headers, json=payload)
-                if response.status_code != 401 or not is_gigachat or attempt == 1:
-                    break
-                token = await _gigachat_tokens.get(client, rejected=token)
-            response.raise_for_status()
-            return response.json()["choices"][0]["message"]["content"] or ""
-    except httpx.HTTPStatusError as exc:
-        if is_gigachat:
-            raise RuntimeError(f"GigaChat вернул HTTP {exc.response.status_code} для модели {LLM_MODEL}.") from exc
-        raise RuntimeError(f"Модель ответила ошибкой {exc.response.status_code}: {exc.response.text[:200]}") from exc
-    except httpx.RequestError as exc:
-        raise RuntimeError(f"Не удалось подключиться к {exc.request.url.host}: {exc}") from exc
+    payload = {"model": LLM_MODEL, "messages": messages, "temperature": temperature}
+    async with httpx.AsyncClient(
+        base_url=LLM_BASE_URL,
+        timeout=timeout,
+        verify=_gigachat_tls() if is_gigachat else True,
+    ) as client:
+        token = await _gigachat_tokens.get(client) if is_gigachat else LLM_API_KEY
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        response = await client.post("chat/completions", headers=headers, json=payload)
+        if response.status_code == 401 and is_gigachat:
+            token = await _gigachat_tokens.get(client, rejected=token)
+            response = await client.post(
+                "chat/completions", headers={"Authorization": f"Bearer {token}"}, json=payload
+            )
+        response.raise_for_status()
+        return response.json()
+
+
+async def llm(messages: list[dict]) -> str:
+    """Compatibility entry point for the starter chat."""
+    return (await complete(messages)).text

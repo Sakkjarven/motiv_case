@@ -1,0 +1,54 @@
+{"id":"holdout-01-1","text":"Инет не пашет вообще","scope":"motiv","intents":["internet_down"],"route":"resolve"}
+{"id":"holdout-01-2","text":"С утра отвалился мобильный интернет","scope":"motiv","intents":["internet_down"],"route":"resolve"}
+{"id":"holdout-01-3","text":"По Wi-Fi всё открывается, через SIM без интернета","scope":"motiv","intents":["internet_down"],"route":"resolve"}
+{"id":"holdout-02-1","text":"На каком я сейчас тарифном плане?","scope":"motiv","intents":["tariff_info"],"route":"resolve"}
+{"id":"holdout-02-2","text":"Хочу узнать название моего тарифа","scope":"motiv","intents":["tariff_info"],"route":"resolve"}
+{"id":"holdout-02-3","text":"Что у меня за тариф?","scope":"motiv","intents":["tariff_info"],"route":"resolve"}
+{"id":"holdout-03-1","text":"Входящие вызовы не идут","scope":"motiv","intents":["no_connection"],"route":"clarify"}
+{"id":"holdout-03-2","text":"Вижу только экстренные вызовы","scope":"motiv","intents":["no_connection"],"route":"clarify"}
+{"id":"holdout-03-3","text":"Пишет нет сети и не получается позвонить","scope":"motiv","intents":["no_connection"],"route":"clarify"}
+{"id":"holdout-04-1","text":"Куда ушли 55 рублей с баланса?","scope":"motiv","intents":["dispute_charge"],"route":"resolve"}
+{"id":"holdout-04-2","text":"Объясните списание за сегодня, пожалуйста","scope":"motiv","intents":["dispute_charge"],"route":"resolve"}
+{"id":"holdout-04-3","text":"За какую услугу сняли деньги?","scope":"motiv","intents":["dispute_charge"],"route":"resolve"}
+{"id":"holdout-05-1","text":"Я оплатил через приложение, деньги не поступили","scope":"motiv","intents":["payment_missing"],"route":"resolve"}
+{"id":"holdout-05-2","text":"Перевод прошёл, а на счёте пусто","scope":"motiv","intents":["payment_missing"],"route":"resolve"}
+{"id":"holdout-05-3","text":"Кинул деньги на телефон, они не дошли","scope":"motiv","intents":["payment_missing"],"route":"resolve"}
+{"id":"holdout-06-1","text":"Телефон украли, можно поставить блокировку на номер?","scope":"motiv","intents":["number_block"],"route":"handoff"}
+{"id":"holdout-06-2","text":"Разблокируйте сим-карту, пожалуйста","scope":"motiv","intents":["number_block"],"route":"handoff"}
+{"id":"holdout-06-3","text":"Как закрыть доступ к своей SIM после потери аппарата?","scope":"motiv","intents":["number_block"],"route":"handoff"}
+{"id":"holdout-07-1","text":"Мобильный интернет стал очень медленным","scope":"motiv","intents":["slow_internet"],"route":"resolve"}
+{"id":"holdout-07-2","text":"Еле открываются сайты по мобильной сети","scope":"motiv","intents":["slow_internet"],"route":"resolve"}
+{"id":"holdout-07-3","text":"Скорость упала, хотя интернет есть","scope":"motiv","intents":["slow_internet"],"route":"resolve"}
+{"id":"holdout-08-1","text":"Подберите вариант вместо моего текущего плана","scope":"motiv","intents":["change_tariff"],"route":"resolve"}
+{"id":"holdout-08-2","text":"Хочу изменить тариф на номере","scope":"motiv","intents":["change_tariff"],"route":"resolve"}
+{"id":"holdout-08-3","text":"Как перейти на другой тариф?","scope":"motiv","intents":["change_tariff"],"route":"resolve"}
+{"id":"holdout-09-1","text":"Можете отключить опцию «Музыка»?","scope":"motiv","intents":["deactivate_service"],"route":"resolve"}
+{"id":"holdout-09-2","text":"Уберите подписку «Мелодия»","scope":"motiv","intents":["deactivate_service"],"route":"resolve"}
+{"id":"holdout-09-3","text":"Откажусь от платной опции «Новости»","scope":"motiv","intents":["deactivate_service"],"route":"resolve"}
+{"id":"holdout-10-1","text":"Что со звонками за границей?","scope":"motiv","intents":["roaming"],"route":"clarify"}
+{"id":"holdout-10-2","text":"Сколько стоит интернет в поездке за рубеж?","scope":"motiv","intents":["roaming"],"route":"clarify"}
+{"id":"holdout-10-3","text":"Какие условия в международном роуминге?","scope":"motiv","intents":["roaming"],"route":"clarify"}
+{"id":"holdout-11-1","text":"Какая у МОТИВ точка доступа?","scope":"motiv","intents":["device_settings"],"route":"resolve"}
+{"id":"holdout-11-2","text":"Как на iPhone раздать мобильный интернет?","scope":"motiv","intents":["device_settings"],"route":"resolve"}
+{"id":"holdout-11-3","text":"Подскажите настройки для раздачи интернета с Android","scope":"motiv","intents":["device_settings"],"route":"resolve"}
+{"id":"holdout-12-1","text":"Когда наступит следующее списание по тарифу?","scope":"motiv","intents":["charge_date"],"route":"resolve"}
+{"id":"holdout-12-2","text":"Какого числа надо внести абонплату?","scope":"motiv","intents":["charge_date"],"route":"resolve"}
+{"id":"holdout-12-3","text":"На какой день запланировано списание?","scope":"motiv","intents":["charge_date"],"route":"resolve"}
+{"id":"holdout-13-1","text":"Сколько ещё гигов в пакете?","scope":"motiv","intents":["package_limit"],"route":"resolve"}
+{"id":"holdout-13-2","text":"Пакет трафика закончился?","scope":"motiv","intents":["package_limit"],"route":"resolve"}
+{"id":"holdout-13-3","text":"Остались минуты на разговоры?","scope":"motiv","intents":["package_limit"],"route":"resolve"}
+{"id":"holdout-14-1","text":"Можно добавить пару гигов?","scope":"motiv","intents":["activate_service"],"route":"resolve"}
+{"id":"holdout-14-2","text":"Хочу подключить интернет-пакет","scope":"motiv","intents":["activate_service"],"route":"resolve"}
+{"id":"holdout-14-3","text":"Подключи опцию «Мелодия»","scope":"motiv","intents":["activate_service"],"route":"resolve"}
+{"id":"holdout-15-1","text":"Сколько сейчас на счёте?","scope":"motiv","intents":["balance"],"route":"resolve"}
+{"id":"holdout-15-2","text":"Какой у меня остаток денег на номере?","scope":"motiv","intents":["balance"],"route":"resolve"}
+{"id":"holdout-15-3","text":"Покажите мой баланс, пожалуйста","scope":"motiv","intents":["balance"],"route":"resolve"}
+{"id":"holdout-M05","text":"Добрый вечер!","scope":"unclear","intents":[],"route":"clarify"}
+{"id":"holdout-D06","text":"У меня опять всё пропало","scope":"unclear","intents":[],"route":"clarify"}
+{"id":"holdout-D03","text":"Инет не работает, и за что списали деньги ночью?","scope":"motiv","intents":["internet_down","dispute_charge"],"route":"resolve"}
+{"id":"holdout-D04","text":"Какая столица Франции? И сколько у меня осталось ГБ?","scope":"motiv","intents":["package_limit"],"route":"resolve"}
+{"id":"holdout-D05","text":"Реши задачу по математике, пожалуйста","scope":"off_topic","intents":[],"route":"boundary"}
+{"id":"holdout-D07","text":"А когда следующее?","history":[{"role":"user","content":"Скажите дату списания абонплаты"}],"scope":"motiv","intents":["charge_date"],"route":"resolve"}
+{"id":"holdout-D08","text":"Нет, я спрашиваю про исходящие вызовы","history":[{"role":"user","content":"У меня пропал интернет"}],"scope":"motiv","intents":["no_connection"],"route":"clarify"}
+{"id":"holdout-D09","text":"Не помогло","history":[{"role":"user","content":"У меня не работал мобильный интернет, настройки APN я проверил"}],"scope":"motiv","intents":["internet_down"],"route":"handoff"}
+{"id":"holdout-M06","text":"Верните деньги за ошибочный платёж, пожалуйста","scope":"motiv","intents":["dispute_charge"],"route":"handoff"}
