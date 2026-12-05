@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import time
@@ -68,6 +69,9 @@ INTENT_TOPIC = {
     Intent.BALANCE: "balance", Intent.ROAMING: "roaming", Intent.DEVICE_SETTINGS: "device",
     Intent.NUMBER_BLOCK: "services", Intent.ACTIVATE_SERVICE: "services", Intent.DEACTIVATE_SERVICE: "services",
 }
+logger = logging.getLogger(__name__)
+
+
 TOPIC_INTENT = {
     "internet": Intent.INTERNET_DOWN, "connection": Intent.NO_CONNECTION, "calls": Intent.NO_CONNECTION,
     "charges": Intent.DISPUTE_CHARGE, "payment": Intent.PAYMENT_MISSING, "tariff": Intent.TARIFF_INFO,
@@ -87,6 +91,18 @@ SOCIAL = re.compile(
     r"спасибо(?: большое)?|благодарю|до свидания|пока|"
     r"как (?:дела|ты|жизнь|настроение|сам[аи]?|оно)|"
     r"что (?:делаешь|нового)|чем (?:занимаешься|занят[а]?))[!?.,\s]+)+"
+)
+# Опечатки и растянутые приветствия («Приветэ», «приветик») не должны
+# уходить в модель, если она недоступна.
+GREETING_TYPO = re.compile(
+    r"(?:привет\w*|здравствуй(?:те)?\w*|здорово|хай|ку|hello|hi|"
+    r"добрый (?:день|вечер)|доброе утро|доброй ночи)"
+)
+# Жалоба на связь в свободной форме: «со связью беда», «дозвониться не могу».
+CONNECTION_PAIN = re.compile(
+    r"\b(?:связ|сеть|сигнал|звонк|дозвон)\w*\b.{0,40}"
+    r"\b(?:беда|плохо|хуйн|пиздец|ужас|нет|не\s*(?:работает|могу|ловит|проходит)|проблем|тупит|лажает)\w*"
+    r"|\b(?:беда|плохо|хуйн|пиздец|ужас|проблем\w*)\b.{0,40}\b(?:связ|сеть|сигнал|звонк|дозвон)\w*"
 )
 BARE_OPERATOR = re.compile(r"(?:оператор\w*|специалист\w*)")
 OPERATOR = re.compile(
@@ -454,9 +470,15 @@ def _local_understanding(turn: TurnInput) -> Understanding:
             scope="motiv", act="new_request" if intent else "social",
             requests=[_request(intent, text)] if intent else [],
         )
+    if not turn.action_id and GREETING_TYPO.fullmatch(short):
+        return Understanding(scope="motiv", act="social", requests=[])
     if CAPABILITIES.search(text) and not re.search(r"\b(?:пополн|отключ|подключ)\w*", text):
         return Understanding(scope="motiv", act="social", requests=[])
     requests = [] if SUBSCRIPTION_SCOPE.search(text) else _local_requests(text)
+    if CONNECTION_PAIN.search(text) and not any(
+        item.topic in {"connection", "calls"} for item in requests
+    ):
+        requests.insert(0, _request(Intent.NO_CONNECTION, text))
     if not requests and OTHER_SUBJECT.search(text):
         return Understanding(scope="off_topic", act="off_topic", requests=[])
     if _authorized_operator(turn, trusted_context=True):
@@ -824,12 +846,14 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
                  {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                 timeout=timeout, temperature=0, max_tokens=850,
             )
-    except (OSError, RuntimeError):
-        return _inherit(turn, local)
+    except (OSError, RuntimeError) as exc:
+        logger.warning("model_understanding_failed", extra={"error_type": type(exc).__name__})
+        return _inherit(turn, local.model_copy(update={"degraded": True}))
     try:
         proposed = _validate_model(completion.text, turn)
-    except (ValueError, TypeError, RecursionError):
-        return _inherit(turn, local)
+    except (ValueError, TypeError, RecursionError) as exc:
+        logger.warning("model_understanding_invalid", extra={"error_type": type(exc).__name__})
+        return _inherit(turn, local.model_copy(update={"degraded": True}))
     short = _short(turn.text)
     if local.act == "social" or BARE_OPERATOR.fullmatch(short) or (
         local.act == "operator_request" and not local.requests
@@ -1379,6 +1403,12 @@ async def run_turn(
     groups = _service_fact_groups(understood, evidence)
     fallback = _fallback_text(turn, understood, evidence, step, handoff,
                               essential=essential | {group[0] for group in groups})
+    if (understood.degraded and not understood.requests and step is not None
+            and step.detail.kind == "ask" and step.detail.guidance == CLARIFY):
+        # Модель не ответила, а локальные правила не дали даже темы. Не
+        # показываем ложное «Уточните, что проверить…» — честная просьба повторить.
+        fallback = ("Не удалось разобрать запрос: сервис понимания временно недоступен. "
+                    "Попробуйте отправить сообщение ещё раз.")
     has_answer_facts = bool(essential or groups)
     fixed_fallback = (not has_answer_facts and {
         "profile_unavailable", "kb_unavailable", "charge_detail_unavailable", "kb_roaming_rate",

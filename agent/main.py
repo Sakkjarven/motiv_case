@@ -67,6 +67,11 @@ router = APIRouter()
 
 classifier = IntentClassifier()
 logger = logging.getLogger(__name__)
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
 
 FOREIGN_REPLY = "Я могу проверять данные только номера, под которым вы вошли в приложение."
 CLARIFY = "Уточните, что проверить: интернет, звонки, тариф, баланс или списания?"

@@ -85,6 +85,8 @@ class Understanding(DialogModel):
         "followup", "operator_request", "off_topic",
     ]
     requests: list[TopicRequest] = Field(max_length=3)
+    # Модель недоступна, ответ собран только локальными правилами.
+    degraded: bool = False
 
     @model_validator(mode="after")
     def check_scope(self) -> Understanding:
