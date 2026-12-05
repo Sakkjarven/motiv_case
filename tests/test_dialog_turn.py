@@ -479,3 +479,69 @@ def _with_composer(run, compose_answer):
     async def wrapped(turn, *, ports, **kwargs):
         return await run(turn, ports=DialogPorts(ports.model, ports.collect_evidence, compose_answer), **kwargs)
     return wrapped
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["а как дела", "как дела?", "ну как ты", "что нового?"])
+async def test_small_talk_after_internet_focus_is_social_not_followup(text):
+    called = False
+
+    async def model(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        return completion({"scope": "motiv", "act": "followup",
+                           "requests": [request("internet", "internet_down")]})
+
+    context = TurnContext(focus=Focus(id="focus_internet", topic="internet", slots=Slots(**slots())))
+    result = await understand(TurnInput(text=text, context=context), model=model,
+                              deadline=time.monotonic() + 1)
+    assert result.act == "social"
+    assert result.requests == []
+    assert called is False, "small talk must be resolved locally, without the model"
+
+
+def test_social_fallback_introduces_the_assistant():
+    from agent.dialog_contracts import Understanding
+    from agent.dialog_turn import _fallback_text
+
+    turn = TurnInput(text="а как дела", context=TurnContext())
+    understood = Understanding(scope="motiv", act="social", requests=[])
+    text = _fallback_text(turn, understood, EvidenceBundle(), None, False)
+    assert "ассистент" in text.casefold()
+    assert "интернет" in text.casefold()
+
+@pytest.mark.asyncio
+async def test_social_turn_does_not_call_model_evidence_or_composer():
+    from contextlib import asynccontextmanager
+    from agent.dialog_turn import run_turn
+
+    calls = []
+
+    async def model(*_args, **_kwargs):
+        calls.append("model")
+        return completion(EMPTY)
+
+    async def evidence(*_args, **_kwargs):
+        calls.append("evidence")
+        raise AssertionError("social turn must not read evidence")
+
+    async def compose(*_args, **_kwargs):
+        calls.append("compose")
+        raise AssertionError("social turn must not call the answer composer")
+
+    @asynccontextmanager
+    async def open_reads():
+        calls.append("reads")
+        yield None
+
+    context = TurnContext(focus=Focus(id="focus_internet", topic="internet", slots=Slots(**slots())))
+    result = await run_turn(
+        TurnInput(text="а как дела", context=context),
+        ports=DialogPorts(model, evidence, compose),
+        open_reads=open_reads,
+        trusted_context=True,
+    )
+    assert result.outcome == "answered"
+    assert calls == [], "small talk must not touch the model, stand or composer"
+    text = result.events[0]["text"]
+    assert "ассистент" in text.casefold()
+    assert "интернет" in text.casefold()

@@ -71,8 +71,10 @@ MENU_REPLIES = {
     "управление роумингом": Intent.ROAMING,
 }
 SOCIAL = re.compile(
-    r"(?:(?:здравствуй(?:те)?|привет|добр(?:ый (?:день|вечер)|ое утро|ой ночи)|"
-    r"спасибо(?: большое)?|благодарю|до свидания|пока)[!.,\s]+)+"
+    r"(?:(?:(?:а|и|ну)\s+)?(?:здравствуй(?:те)?|привет|добр(?:ый (?:день|вечер)|ое утро|ой ночи)|"
+    r"спасибо(?: большое)?|благодарю|до свидания|пока|"
+    r"как (?:дела|ты|жизнь|настроение|сам[аи]?|оно)|"
+    r"что (?:делаешь|нового)|чем (?:занимаешься|занят[а]?))[!?.,\s]+)+"
 )
 BARE_OPERATOR = re.compile(r"(?:оператор\w*|специалист\w*)")
 OPERATOR = re.compile(
@@ -450,7 +452,7 @@ def _inherit(turn: TurnInput, understood: Understanding) -> Understanding:
 async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float) -> Understanding:
     turn = turn.model_copy(update={"text": clean_turn_text(turn.text, turn.context)})
     local = _local_understanding(turn)
-    if turn.menu_topic or local.scope == "off_topic":
+    if turn.menu_topic or local.scope == "off_topic" or local.act == "social":
         return _inherit(turn, local)
     timeout = min(4.0, deadline - time.monotonic())
     if timeout <= 0:
@@ -665,7 +667,8 @@ def _fallback_text(turn: TurnInput, understood: Understanding, evidence: Evidenc
             return "Пожалуйста! Если появится ещё вопрос, напишите."
         if text in {"до свидания", "пока"}:
             return "До свидания!"
-        return "Здравствуйте! Напишите, с чем помочь."
+        return ("Я ассистент поддержки МОТИВ. Могу помочь с интернетом, тарифом, "
+                "балансом и списаниями — напишите, что случилось.")
     if any(item.slots.step_result == "helped" for item in understood.requests) and not evidence.facts and step is None:
         return "Хорошо, что связь восстановилась. Если понадобится помощь, напишите."
     if not understood.requests and step is None:
@@ -789,11 +792,16 @@ async def run_turn(
     step = None if handoff or understood.scope == "off_topic" else _server_step(turn, understood, evidence)
     context = _next_context(turn, understood, evidence, step)
     fallback = _fallback_text(turn, understood, evidence, step, handoff)
-    answer = await _compose(AnswerInput(
-        turn=turn.model_copy(update={"context": turn.context.model_copy(update={"checks": context.checks})}),
-        understanding=understood, facts=evidence.facts, articles=evidence.articles,
-        next_step=step.detail if step else None, fallback_text=fallback, allow_handoff_summary=handoff,
-    ), ports, deadline)
+    if understood.act == "social":
+        # Small talk is resolved by the server: the composer model tends to
+        # repeat the previous topic from the history instead of answering.
+        answer = RenderedAnswer(text=fallback, source="fallback")
+    else:
+        answer = await _compose(AnswerInput(
+            turn=turn.model_copy(update={"context": turn.context.model_copy(update={"checks": context.checks})}),
+            understanding=understood, facts=evidence.facts, articles=evidence.articles,
+            next_step=step.detail if step else None, fallback_text=fallback, allow_handoff_summary=handoff,
+        ), ports, deadline)
 
     if handoff:
         events = _answer_events(answer, evidence, None, "handoff") if for_evidence else []
