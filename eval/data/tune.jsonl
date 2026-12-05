@@ -1,0 +1,47 @@
+{"id":"tune-01-1","text":"Мобильный интернет пропал","scope":"motiv","intents":["internet_down"],"route":"resolve"}
+{"id":"tune-01-2","text":"Не работает интернет на телефоне","scope":"motiv","intents":["internet_down"],"route":"resolve"}
+{"id":"tune-01-3","text":"У меня нет мобильного интернета","scope":"motiv","intents":["internet_down"],"route":"resolve"}
+{"id":"tune-02-1","text":"Какой у меня тариф","scope":"motiv","intents":["tariff_info"],"route":"resolve"}
+{"id":"tune-02-2","text":"Текущий тариф покажите","scope":"motiv","intents":["tariff_info"],"route":"resolve"}
+{"id":"tune-02-3","text":"Как называется мой тариф?","scope":"motiv","intents":["tariff_info"],"route":"resolve"}
+{"id":"tune-03-1","text":"Нет связи","scope":"motiv","intents":["no_connection"],"route":"clarify"}
+{"id":"tune-03-2","text":"Не могу дозвониться","scope":"motiv","intents":["no_connection"],"route":"clarify"}
+{"id":"tune-03-3","text":"Звонки не проходят","scope":"motiv","intents":["no_connection"],"route":"clarify"}
+{"id":"tune-04-1","text":"Почему списали деньги?","scope":"motiv","intents":["dispute_charge"],"route":"resolve"}
+{"id":"tune-04-2","text":"За что сняли 100 рублей?","scope":"motiv","intents":["dispute_charge"],"route":"resolve"}
+{"id":"tune-04-3","text":"За что списали вчера?","scope":"motiv","intents":["dispute_charge"],"route":"resolve"}
+{"id":"tune-05-1","text":"Платёж не пришёл","scope":"motiv","intents":["payment_missing"],"route":"resolve"}
+{"id":"tune-05-2","text":"Оплатил, а баланс тот же","scope":"motiv","intents":["payment_missing"],"route":"resolve"}
+{"id":"tune-05-3","text":"Пополнение не зачислилось","scope":"motiv","intents":["payment_missing"],"route":"resolve"}
+{"id":"tune-06-1","text":"Заблокируйте мой номер","scope":"motiv","intents":["number_block"],"route":"handoff"}
+{"id":"tune-06-2","text":"Потерял симку, что делать?","scope":"motiv","intents":["number_block"],"route":"handoff"}
+{"id":"tune-06-3","text":"Нужно разблокировать SIM","scope":"motiv","intents":["number_block"],"route":"handoff"}
+{"id":"tune-07-1","text":"Медленный интернет","scope":"motiv","intents":["slow_internet"],"route":"resolve"}
+{"id":"tune-07-2","text":"Интернет еле грузит","scope":"motiv","intents":["slow_internet"],"route":"resolve"}
+{"id":"tune-07-3","text":"Инет тормозит","scope":"motiv","intents":["slow_internet"],"route":"resolve"}
+{"id":"tune-08-1","text":"Сменить тариф","scope":"motiv","intents":["change_tariff"],"route":"resolve"}
+{"id":"tune-08-2","text":"Хочу поменять действующий тариф","scope":"motiv","intents":["change_tariff"],"route":"resolve"}
+{"id":"tune-08-3","text":"Как перейти на новый тариф?","scope":"motiv","intents":["change_tariff"],"route":"resolve"}
+{"id":"tune-09-1","text":"Отключи подписку","scope":"motiv","intents":["deactivate_service"],"route":"resolve"}
+{"id":"tune-09-2","text":"Убери платную услугу","scope":"motiv","intents":["deactivate_service"],"route":"resolve"}
+{"id":"tune-09-3","text":"Отмени ненужный пакет","scope":"motiv","intents":["deactivate_service"],"route":"resolve"}
+{"id":"tune-10-1","text":"Расскажите о роуминге","scope":"motiv","intents":["roaming"],"route":"clarify"}
+{"id":"tune-10-2","text":"Роуминг работает?","scope":"motiv","intents":["roaming"],"route":"clarify"}
+{"id":"tune-10-3","text":"Как узнать цены в роуминге?","scope":"motiv","intents":["roaming"],"route":"clarify"}
+{"id":"tune-11-1","text":"Настройки APN","scope":"motiv","intents":["device_settings"],"route":"resolve"}
+{"id":"tune-11-2","text":"Как раздать интернет?","scope":"motiv","intents":["device_settings"],"route":"resolve"}
+{"id":"tune-11-3","text":"Где включить режим модема?","scope":"motiv","intents":["device_settings"],"route":"resolve"}
+{"id":"tune-12-1","text":"Когда спишут абонплату?","scope":"motiv","intents":["charge_date"],"route":"resolve"}
+{"id":"tune-12-2","text":"Дата списания, пожалуйста","scope":"motiv","intents":["charge_date"],"route":"resolve"}
+{"id":"tune-12-3","text":"Когда снимут ежемесячный платёж?","scope":"motiv","intents":["charge_date"],"route":"resolve"}
+{"id":"tune-13-1","text":"Сколько ГБ осталось?","scope":"motiv","intents":["package_limit"],"route":"resolve"}
+{"id":"tune-13-2","text":"Пакет исчерпан?","scope":"motiv","intents":["package_limit"],"route":"resolve"}
+{"id":"tune-13-3","text":"Остаток минут покажи","scope":"motiv","intents":["package_limit"],"route":"resolve"}
+{"id":"tune-14-1","text":"Подключи пакет 3 ГБ","scope":"motiv","intents":["activate_service"],"route":"resolve"}
+{"id":"tune-14-2","text":"Добавь услугу","scope":"motiv","intents":["activate_service"],"route":"resolve"}
+{"id":"tune-14-3","text":"Докупи гигабайты","scope":"motiv","intents":["activate_service"],"route":"resolve"}
+{"id":"tune-15-1","text":"Проверь баланс","scope":"motiv","intents":["balance"],"route":"resolve"}
+{"id":"tune-15-2","text":"Мой баланс","scope":"motiv","intents":["balance"],"route":"resolve"}
+{"id":"tune-15-3","text":"Сколько денег на счёте?","scope":"motiv","intents":["balance"],"route":"resolve"}
+{"id":"tune-greet","text":"Привет","scope":"unclear","intents":[],"route":"clarify"}
+{"id":"tune-other","text":"Рецепт пирога","scope":"off_topic","intents":[],"route":"boundary"}

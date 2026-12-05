@@ -1,2 +1,12 @@
 .env
 .vscode
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+app/node_modules/
+app/build/
+.local-run/
+*.db
+*.db-wal
+*.db-shm

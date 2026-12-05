@@ -1,7 +1,6 @@
 import React from 'react';
 
 // Нижняя навигация — как в оригинале: Главная / Тариф / Расходы / Поддержка.
-// Навигация есть у «Главная» и «Поддержка»; «Тариф»/«Расходы» — визуальные.
 export default function TabBar({ active, onNavigate }) {
   return (
     <nav className="tabbar">
@@ -13,7 +12,7 @@ export default function TabBar({ active, onNavigate }) {
         <span>Главная</span>
       </button>
 
-      <button className="tab" type="button">
+      <button className={'tab' + (active === 'tariff' ? ' active' : '')} type="button" onClick={() => onNavigate('tariff')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
           <path d="M6 20v-6.5" />
           <path d="M12 20V5.5" />
@@ -22,7 +21,7 @@ export default function TabBar({ active, onNavigate }) {
         <span>Тариф</span>
       </button>
 
-      <button className="tab" type="button">
+      <button className={'tab' + (active === 'charges' ? ' active' : '')} type="button" onClick={() => onNavigate('charges')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
           <rect x="3.5" y="6.5" width="17" height="12" rx="3" />
           <path d="M14.5 12.5h6" />

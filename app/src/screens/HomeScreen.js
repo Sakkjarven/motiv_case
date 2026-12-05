@@ -13,13 +13,14 @@ const AlertIcon = () => (
 const money = (x) => Number(x).toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
 // Главный экран: данные — из GET /profile стенда. hint — проактивная подсказка агента (бонус).
-export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, onTopUp }) {
+export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, onTopUp, onOpenTariff }) {
   if (error) return <div className="screen-body"><div className="card form-err">{error}</div></div>;
   if (!profile) return <div className="screen-body"><div className="typing" style={{ margin: 24 }}><span /><span /><span /></div></div>;
 
   const b = profile.billing || {};
   const plan = (b.tariff && b.tariff.tariffPlan) || {};
-  const balance = (b.balance || []).reduce((s, x) => s + (Number(x.sum) || 0), 0);
+  const balance = b.balance?.length && b.balance.every((item) => item.sum != null && Number.isFinite(Number(item.sum)))
+    ? b.balance.reduce((sum, item) => sum + Number(item.sum), 0) : null;
   const abon = profile.roaming?.tariff?.constructor?.abon;
   const packs = b.resourcePack || [];
   const pick = (u) => packs.find((p) => p.unit_name === u);
@@ -52,7 +53,7 @@ export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, o
 
       <div className="card">
         <div className="bal-row">
-          <div className={'bal-sum' + (balance < 0 ? ' neg' : '')}>{money(balance)} <span className="rub">₽</span></div>
+          <div className={'bal-sum' + (balance != null && balance < 0 ? ' neg' : '')}>{balance == null ? '—' : money(balance)} <span className="rub">₽</span></div>
           <button className="btn-fill" type="button" onClick={onTopUp}>Пополнить</button>
         </div>
         <div className="bal-sub">
@@ -68,11 +69,11 @@ export default function HomeScreen({ profile, error, hint, onHint, onOpenMenu, o
             return <Usage key={u} value={p ? p.volume : '—'} unit={label} nominal={p ? p.nominal : null} />;
           })}
         </div>
-        <div className="t-services">Подключенные услуги · {services.length}
+        <button type="button" className="t-services tariff-services-link" onClick={onOpenTariff}>Подключенные услуги{b.services ? ` · ${services.length}` : ''}
           <svg viewBox="0 0 24 24" fill="none" stroke="#9a9a9a" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M9 6l6 6-6 6" />
           </svg>
-        </div>
+        </button>
       </div>
       <div style={{ height: 16 }} />
     </div>
@@ -92,7 +93,7 @@ function Usage({ value, unit, nominal }) {
         </svg>
         <div className="ring-val"><b>{value}</b><span>{unit}</span></div>
       </div>
-      <div className="usage-cap">{nominal ? `из ${nominal} ${unit}` : 'безлимит'}</div>
+      <div className="usage-cap">{nominal ? `из ${nominal} ${unit}` : value === '—' ? 'нет данных' : 'безлимит'}</div>
     </div>
   );
 }

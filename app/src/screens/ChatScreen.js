@@ -1,18 +1,26 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
-import { getToken, handoff, withToken } from '../stand';
-import { IconBack, IconBot, IconSend, IconCopy, IconCheck } from '../icons';
+import {
+  handoff, safeChatUrl, listConversations, createConversation, getConversation,
+  renameConversation, deleteConversation,
+} from '../stand';
+import { IconBack, IconSend, IconCopy, IconCheck } from '../icons';
 import Hourglass from '../components/Hourglass';
 import ServiceSheet from '../components/ServiceSheet';
 import TopUpSheet from '../components/TopUpSheet';
 
-const SUGGESTED = ['Не работает интернет', 'Почему списались деньги?', 'Сколько у меня осталось ГБ?'];
+import ChatHistoryPanel from '../components/ChatHistoryPanel';
+import VoiceInput from '../components/VoiceInput';
+import { chatPreview } from '../chatPreview';
+
+import { chatSections, questionMenus, questionPrompts, greeting as GREETING } from '../chatMenu';
+
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
 const nid = () => `${Date.now()}-${seq++}`;
 
 // **жирный** и [текст](https://…) без HTML-инъекций
-function renderInline(text, keyBase) {
+function renderInline(text, keyBase, allowLinks) {
   const nodes = [];
   const re = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
   let last = 0; let m; let i = 0;
@@ -20,19 +28,53 @@ function renderInline(text, keyBase) {
     if (m.index > last) nodes.push(text.slice(last, m.index));
     if (m[1] !== undefined) nodes.push(<strong key={`${keyBase}-${i}`}>{m[1]}</strong>);
     else if (m[2] !== undefined) nodes.push(<code key={`${keyBase}-${i}`}>{m[2]}</code>);
-    else nodes.push(<a key={`${keyBase}-${i}`} href={withToken(m[4])} target="_blank" rel="noopener noreferrer">{m[3]}</a>);
+    else {
+      const url = allowLinks && safeChatUrl(m[4]);
+      nodes.push(url ? <a key={`${keyBase}-${i}`} href={url} target="_blank" rel="noopener noreferrer">{m[3]}</a> : m[3]);
+    }
     last = re.lastIndex; i++;
   }
   if (last < text.length) nodes.push(text.slice(last));
   return nodes;
 }
-const formatText = (t) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i)}</p>);
+const formatText = (t, allowLinks) => String(t || '').split('\n').map((line, i) => <p key={i}>{renderInline(line, i, allowLinks)}</p>);
 
-// Текст сообщения для истории, которую получает агент.
 const asHistoryText = (m) => m.text
   || (m.card ? [m.card.title, ...(m.card.rows || []).map((r) => `${r.label}: ${r.value}`)].filter(Boolean).join('\n') : '');
 
-export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChanged }) {
+function knownButtons(value) {
+  return (Array.isArray(value) ? value : []).filter((button) => {
+    if (!button || typeof button.label !== 'string' || !button.label.trim()) return false;
+    switch (button.kind) {
+      case 'reply': return button.text === undefined || typeof button.text === 'string';
+      case 'link': return Boolean(safeChatUrl(button.url));
+      case 'service': return Number.isSafeInteger(button.service_id)
+        && ['activate', 'deactivate', 'auto'].includes(button.action);
+      case 'topup': return button.amount == null || (Number.isFinite(button.amount) && button.amount >= 1);
+      case 'handoff': return typeof button.summary === 'string';
+      default: return false;
+    }
+  });
+}
+
+function hasSecret(text) {
+  return /^\d{6}$/.test(text)
+    || /(?:код(?:\s+(?:из\s+sms|подтверждения))?|\botp\b|\bsms\b)\s*[:=]?\s*\d{6}\b/iu.test(text)
+    || /\bbearer\s+\S+|[?&#](?:access_|refresh_)?token=|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(text);
+}
+
+function listEntry(chat) {
+  const date = new Date(chat.updated_at);
+  return {
+    id: chat.id,
+    title: chat.title,
+    updated: Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ru-RU', {
+      dateStyle: 'short', timeStyle: 'short',
+    }),
+  };
+}
+
+export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged, onSessionExpired }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,35 +83,96 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
   const [topUp, setTopUp] = useState(null);         // кнопка пополнения { kind: 'topup', amount }
   const [sheet, setSheet] = useState(null);         // кнопка услуги, для которой открыт диалог подтверждения
   const [copiedId, setCopiedId] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [menuTrail, setMenuTrail] = useState([]);
+  const [questionContext, setQuestionContext] = useState('');
+  const [chats, setChats] = useState([]);
+  const [chatId, setChatId] = useState(() => chatPreview ? nid() : null);
+  const [greetingText, setGreetingText] = useState(GREETING.text);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [historyRetry, setHistoryRetry] = useState(0);
+  const turnRequest = useRef(null);
+  const historyRequest = useRef(null);
+  const handoffPending = useRef(false);
+  const historyButton = useRef(null);
+  const inputRef = useRef(null);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const endRef = useRef(null);
-  const seeded = useRef(false);
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, waiting]);
+  useEffect(() => {
+    if (!active) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    endRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'end' });
+  }, [messages, waiting, active]);
 
-  const push = (m) => setMessages((prev) => [...prev, { id: nid(), time: now(), ...m }]);
-  const patch = (id, fn) => setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)));
+  const push = useCallback((m) => setMessages((prev) => [...prev, { id: nid(), time: now(), ...m }]), []);
+  const patch = useCallback((id, fn) => setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m))), []);
 
-  const doHandoff = async (ev) => {
-    const question = ev.question || messagesRef.current.find((m) => m.role === 'user')?.text || '';
-    try {
-      const r = await handoff({ summary: ev.summary || '', question, checked: ev.checked || null, intent: ev.intent || null });
-      setPersona('operator');
-      push({ role: 'assistant', system: true, text: `${r.message} Номер обращения: **${r.ticket_id}**.` });
-    } catch (e) {
-      push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
+  const cancelTurn = useCallback(() => {
+    turnRequest.current?.abort();
+    turnRequest.current = null;
+    setWaiting(false);
+    setBusy(false);
+    setMessages((previous) => previous.filter((message) => !message.steps || message.done));
+  }, []);
+
+  useEffect(() => {
+    if (!active) {
+      cancelTurn();
+      historyRequest.current?.abort();
+      setHistoryOpen(false);
+      setTopUp(null);
+      setSheet(null);
     }
-  };
+    return () => {
+      turnRequest.current?.abort();
+      historyRequest.current?.abort();
+    };
+  }, [active, cancelTurn]);
 
-  const send = useCallback(async (raw) => {
+  const doHandoff = useCallback(async (ev, signal) => {
+    if (chatPreview || handoffPending.current || typeof ev.summary !== 'string' || !ev.summary.trim()) return;
+    handoffPending.current = true;
+    const question = ev.question || messagesRef.current.find((m) => m.role === 'user' && !m.navigation)?.text || '';
+    try {
+      const r = await handoff({
+        summary: ev.summary.slice(0, 4000),
+        question: typeof question === 'string' && !hasSecret(question) ? question.slice(0, 2000) : null,
+        checked: Array.isArray(ev.checked) ? ev.checked.filter((item) => typeof item === 'string') : null,
+        intent: typeof ev.intent === 'string' ? ev.intent : null,
+      }, signal);
+      if (signal?.aborted) return;
+      if ((typeof r?.ticket_id !== 'string' && typeof r?.ticket_id !== 'number') || !String(r.ticket_id).trim()) {
+        throw new Error('Стенд не вернул номер обращения.');
+      }
+      setPersona('operator');
+      push({ role: 'assistant', system: true, text: `${r.message || 'Обращение передано оператору.'} Номер обращения: **${r.ticket_id}**.` });
+    } catch (e) {
+      if (signal?.aborted || e.name === 'AbortError') return;
+      if (e.status === 401) onSessionExpired?.();
+      else push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}` });
+    } finally {
+      handoffPending.current = false;
+    }
+  }, [onSessionExpired, push]);
+
+  const send = useCallback(async (raw, topic, context = questionContext) => {
     const text = (raw !== undefined ? raw : input).trim();
-    if (!text || busy) return;
+    if (!text || !active || turnRequest.current || historyRequest.current) return;
+    const message = context ? `${context}. ${text}` : text;
+    if (message.length > 2000) {
+      push({ role: 'assistant', error: true, text: 'Сократите сообщение до 2 000 символов.' });
+      return;
+    }
     setInput('');
-    const history = messagesRef.current
-      .filter((m) => !m.steps && !m.system && (m.role === 'user' || m.role === 'assistant'))
-      .map((m) => ({ role: m.role, content: asHistoryText(m) }))
-      .filter((m) => m.content);
+    setQuestionContext('');
+    if (hasSecret(text)) {
+      push({ role: 'assistant', system: true, text: 'Не отправляйте коды и токены в чат. Код из SMS вводится в окне подтверждения услуги.' });
+      return;
+    }
     push({ role: 'user', text });
 
     if (persona === 'operator') {
@@ -77,58 +180,155 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
       return;
     }
 
+    const request = new AbortController();
+    turnRequest.current = request;
     setBusy(true);
     setWaiting(true);
     let stepsId = null;
+    let hasResult = false;
+    let handedOff = false;
     const closeSteps = () => { if (stepsId) patch(stepsId, (m) => ({ ...m, done: true })); };
     try {
-      for await (const ev of runAgent({ message: text, history, token: getToken() })) {
-        setWaiting(false);
+      let conversationId = chatId;
+      if (!chatPreview && !conversationId) {
+        const detail = await createConversation(request.signal);
+        if (request.signal.aborted) return;
+        conversationId = detail.id;
+        setChatId(conversationId);
+        setGreetingText(detail.messages?.[0]?.content || GREETING.text);
+      }
+      for await (const ev of runAgent({ message, topic, conversationId, signal: request.signal })) {
+        if (request.signal.aborted) return;
         if (!ev || !ev.type) continue;
-        if (ev.type === 'status') {
+        setWaiting(false);
+        if (ev.type === 'status' && typeof ev.label === 'string') {
           if (!stepsId) {
             stepsId = nid();
             setMessages((prev) => [...prev, { id: stepsId, role: 'assistant', steps: [ev.label], time: now() }]);
           } else {
             patch(stepsId, (m) => ({ ...m, steps: [...m.steps, ev.label] }));
           }
-        } else if (ev.type === 'message') {
+        } else if (ev.type === 'message' && typeof ev.text === 'string') {
           closeSteps();
-          push({ role: 'assistant', text: ev.text, buttons: ev.buttons });
-        } else if (ev.type === 'card') {
+          hasResult = true;
+          push({ role: 'assistant', text: ev.text, buttons: knownButtons(ev.buttons) });
+        } else if (ev.type === 'card' && typeof ev.title === 'string' && Array.isArray(ev.rows)) {
           closeSteps();
-          push({ role: 'assistant', card: { title: ev.title, rows: ev.rows || [] }, buttons: ev.buttons });
-        } else if (ev.type === 'handoff') {
+          hasResult = true;
+          const rows = ev.rows.filter((row) => row && typeof row.label === 'string'
+            && (typeof row.value === 'string' || typeof row.value === 'number'));
+          push({ role: 'assistant', card: { title: ev.title, rows }, buttons: knownButtons(ev.buttons) });
+        } else if (ev.type === 'handoff' && !handedOff) {
           closeSteps();
-          await doHandoff(ev);
-        } else if (ev.type === 'error') {
+          hasResult = true;
+          handedOff = true;
+          await doHandoff(ev, request.signal);
+        } else if (ev.type === 'error' && typeof ev.text === 'string') {
           closeSteps();
+          hasResult = true;
           push({ role: 'assistant', error: true, text: ev.text });
         }
       }
+      if (!hasResult && !request.signal.aborted) {
+        push({ role: 'assistant', error: true, text: 'Ответ прервался. Отправьте вопрос ещё раз.' });
+      }
     } catch (e) {
-      push({ role: 'assistant', error: true, text: `Агент недоступен: ${e.message}` });
+      if (!request.signal.aborted && e.name !== 'AbortError') {
+        if (e.status === 401) onSessionExpired?.();
+        else push({ role: 'assistant', error: true, text: 'Не удалось получить ответ. Отправьте вопрос ещё раз.' });
+      }
     } finally {
-      closeSteps();
-      setWaiting(false);
-      setBusy(false);
+      if (turnRequest.current === request) {
+        turnRequest.current = null;
+        closeSteps();
+        setWaiting(false);
+        setBusy(false);
+      }
     }
-  }, [input, busy, persona]);
+  }, [active, chatId, doHandoff, input, onSessionExpired, patch, persona, push, questionContext]);
 
   useEffect(() => {
-    if (seed && !seeded.current) {
-      seeded.current = true;
-      send(seed);
-      onConsumeSeed?.();
-    }
-  }, [seed, send, onConsumeSeed]);
+    if (!seed || !active || busy) return;
+    onConsumeSeed?.();
+    send(seed);
+  }, [seed, active, busy, send, onConsumeSeed]);
 
+  useEffect(() => {
+    if (chatPreview || !active || !historyOpen || historyBusy) return;
+    const request = new AbortController();
+    setHistoryLoading(true);
+    listConversations(request.signal)
+      .then(({ conversations }) => {
+        if (!request.signal.aborted) setChats(conversations.map(listEntry));
+      })
+      .catch((error) => {
+        if (request.signal.aborted || error.name === 'AbortError') return;
+        if (error.status === 401) onSessionExpired?.();
+        else setHistoryError('Не удалось загрузить историю.');
+      })
+      .finally(() => { if (!request.signal.aborted) setHistoryLoading(false); });
+    return () => request.abort();
+  }, [active, historyBusy, historyOpen, historyRetry, onSessionExpired]);
+
+  const showMenu = (title, buttons, trail) => {
+    setMenuTrail(trail);
+    setQuestionContext('');
+    push({ role: 'assistant', text: title, menu: true, navigation: true,
+      buttons: [...buttons, { kind: 'menuBack', label: 'Назад' }, { kind: 'sections', label: 'Все темы' }] });
+  };
   const onButton = (b) => {
-    if (b.kind === 'reply') send(b.text || b.label);
-    else if (b.kind === 'link' && b.url) window.open(withToken(b.url), '_blank', 'noopener');
+    if (busy || historyBusy || turnRequest.current || historyRequest.current) return;
+    if (b.kind === 'section') {
+      const section = chatSections.find((item) => item.label === b.label);
+      if (!section) return;
+      push({ role: 'user', text: b.label, navigation: true });
+      showMenu('Что вас интересует?', section.questions.map((label) => ({
+          kind: label === 'Описать свой вопрос' ? 'compose' : 'reply',
+          label,
+          text: label === 'Медленно работает' ? 'Медленно работает интернет' : label,
+        })), [b.label]);
+    } else if (b.kind === 'menuBack') {
+      if (menuTrail.length > 1) onButton({ kind: 'section', label: menuTrail[0] });
+      else onButton({ kind: 'sections' });
+    } else if (b.kind === 'sections') {
+      setMenuTrail([]);
+      setQuestionContext('');
+      push({ ...GREETING, id: nid(), navigation: true });
+    } else if (b.kind === 'compose') {
+      setQuestionContext('');
+      push({ role: 'assistant', text: 'Опишите свой вопрос. Я помогу разобраться.', navigation: true });
+      inputRef.current?.focus();
+    } else if (b.kind === 'reply' && questionMenus[b.label]) {
+      push({ role: 'user', text: b.label, navigation: true });
+      showMenu(b.label, questionMenus[b.label].map((label) => ({
+        kind: 'reply', label, text: `${b.label}: ${label}`,
+      })), [menuTrail[0], b.label]);
+    } else if (b.kind === 'reply' && questionPrompts[b.label]) {
+      push({ role: 'user', text: b.label, navigation: true });
+      setQuestionContext(b.text || b.label);
+      push({ role: 'assistant', text: questionPrompts[b.label], navigation: true });
+      inputRef.current?.focus();
+    } else if (b.kind === 'reply') {
+      setQuestionContext('');
+      send(b.text || b.label, undefined, '');
+    }
+    else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции на стенде отключены.' });
+    else if (b.kind === 'link') {
+      const url = safeChatUrl(b.url);
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    }
     else if (b.kind === 'topup') setTopUp(b);
     else if (b.kind === 'service') setSheet(b);
-    else if (b.kind === 'handoff') doHandoff(b);
+    else if (b.kind === 'handoff' && persona !== 'operator') {
+      const request = new AbortController();
+      turnRequest.current = request;
+      setBusy(true);
+      doHandoff(b, request.signal).finally(() => {
+        if (turnRequest.current !== request) return;
+        turnRequest.current = null;
+        setBusy(false);
+      });
+    }
   };
 
   const onServiceDone = (r) => {
@@ -143,7 +343,110 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const clear = () => { setMessages([]); setPersona('assistant'); setInput(''); };
+  const currentChat = () => ({
+    id: chatId,
+    title: chats.find((chat) => chat.id === chatId)?.title || messages.find((m) => m.role === 'user')?.text.slice(0, 60) || 'Новый чат',
+    updated: now(),
+    messages: messages.filter((m) => !m.steps).map((m) => ({ ...m, buttons: undefined })),
+    persona,
+  });
+  const visibleChats = chatPreview && messages.length && !chats.some((chat) => chat.id === chatId)
+    ? [currentChat(), ...chats] : chats;
+  const closeHistory = () => {
+    setHistoryOpen(false);
+    historyButton.current?.focus();
+  };
+  const applyConversation = (detail) => {
+    const [greeting, ...history] = detail?.messages || [];
+    setChatId(detail?.id || null);
+    setGreetingText(greeting?.content || GREETING.text);
+    setMessages(history.map((message) => ({
+      id: nid(), role: message.role, text: message.content,
+    })));
+    setMenuTrail([]);
+    setQuestionContext('');
+    setPersona('assistant');
+    setInput('');
+    setTopUp(null);
+    setSheet(null);
+  };
+  const historyAction = async (execute, errorMessage) => {
+    if (historyRequest.current || handoffPending.current) return false;
+    cancelTurn();
+    const request = new AbortController();
+    historyRequest.current = request;
+    setHistoryBusy(true);
+    setHistoryError('');
+    try {
+      await execute(request.signal);
+      return !request.signal.aborted;
+    } catch (error) {
+      if (!request.signal.aborted && error.name !== 'AbortError') {
+        if (error.status === 401) onSessionExpired?.();
+        else setHistoryError(errorMessage);
+      }
+      return false;
+    } finally {
+      if (historyRequest.current === request) {
+        historyRequest.current = null;
+        setHistoryBusy(false);
+      }
+    }
+  };
+  const openChat = async (id) => {
+    if (id && id === chatId) { closeHistory(); return; }
+    if (!chatPreview) {
+      const opened = await historyAction(async (signal) => {
+        const detail = await (id ? getConversation(id, signal) : createConversation(signal));
+        if (!signal.aborted) applyConversation(detail);
+      }, id ? 'Не удалось открыть диалог.' : 'Не удалось создать диалог.');
+      if (opened) closeHistory();
+      return;
+    }
+    if (busy) return;
+    const selected = chats.find((chat) => chat.id === id);
+    if (messages.length) {
+      const current = currentChat();
+      setChats((prev) => [current, ...prev.filter((chat) => chat.id !== current.id)]);
+    }
+    setChatId(selected?.id || nid());
+    setMenuTrail([]);
+    setQuestionContext('');
+    setMessages(selected?.messages || []);
+    setPersona(selected?.persona || 'assistant');
+    setInput('');
+    closeHistory();
+  };
+  const renameChat = async (id, title) => {
+    if (!chatPreview) {
+      return historyAction(async (signal) => {
+        await renameConversation(id, title, signal);
+        if (!signal.aborted) setChats((previous) => previous.map((chat) => chat.id === id ? { ...chat, title } : chat));
+      }, 'Не удалось переименовать диалог.');
+    }
+    setChats(visibleChats.map((chat) => chat.id === id ? { ...chat, title } : chat));
+    return true;
+  };
+  const deleteChat = async (id) => {
+    if (!chatPreview) {
+      return historyAction(async (signal) => {
+        await deleteConversation(id, signal);
+        if (signal.aborted) return;
+        setChats((previous) => previous.filter((chat) => chat.id !== id));
+        if (id === chatId) applyConversation(null);
+      }, 'Не удалось удалить диалог.');
+    }
+    setChats((prev) => prev.filter((chat) => chat.id !== id));
+    if (id === chatId) {
+      setChatId(nid());
+      setMenuTrail([]);
+      setQuestionContext('');
+      setMessages([]);
+      setPersona('assistant');
+      setInput('');
+    }
+    return true;
+  };
 
   return (
     <>
@@ -156,24 +459,16 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
           <div className="conv-name">{persona === 'operator' ? 'Оператор поддержки' : 'Виртуальный ассистент'}</div>
           <div className="conv-status online">● {persona === 'operator' ? 'Оператор в курсе вашего вопроса' : 'Онлайн'}</div>
         </div>
-        {messages.length > 0 && <button className="conv-clear" onClick={clear}>Очистить</button>}
+        <button ref={historyButton} type="button" className="chat-icon-btn chat-history-toggle"
+          onClick={() => { setHistoryError(''); setHistoryLoading(!chatPreview); setHistoryOpen(true); }} aria-label="История чатов"
+          aria-expanded={historyOpen}>
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        </button>
       </div>
 
-      <div className="screen-body chat-body">
-        {messages.length === 0 && !waiting && (
-          <div className="chat-empty">
-            <div className="chat-empty-ic"><IconBot /></div>
-            <div>
-              <div className="chat-empty-tt">Чем помочь?</div>
-              <div className="chat-empty-sub">Опишите проблему со связью, интернетом или списанием — разберёмся вместе</div>
-            </div>
-            <div className="chips">
-              {SUGGESTED.map((s) => <button key={s} className="chip" onClick={() => send(s)}>{s}</button>)}
-            </div>
-          </div>
-        )}
-
-        {messages.map((m) => {
+      <div className="screen-body chat-body" role="log" aria-label="Переписка">
+        {[{ ...GREETING, text: greetingText }, ...messages].map((m) => {
           if (m.steps) {
             return (
               <div key={m.id} className="diag-steps">
@@ -191,7 +486,7 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
           const isUser = m.role === 'user';
           return (
             <React.Fragment key={m.id}>
-              <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '')}>
+              <div className={'msg ' + (isUser ? 'out' : 'in') + (m.error ? ' err' : '') + (m.system ? ' sys' : '') + (m.menu ? ' chat-greeting' : '')}>
                 {m.card ? (
                   <div className="kv-card">
                     {m.card.title && <div className="kv-title">{m.card.title}</div>}
@@ -199,20 +494,20 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
                       <div key={i} className="kv-row"><span>{r.label}</span><b>{r.value}</b></div>
                     ))}
                   </div>
-                ) : formatText(m.text)}
+                ) : formatText(m.text, !isUser)}
                 {m.buttons && m.buttons.length > 0 && (
                   <div className="msg-actions-row">
                     {m.buttons.map((b, i) => (
                       <button key={i} className={'msg-action-btn' + (i > 0 ? ' secondary' : '')}
-                        disabled={busy && b.kind !== 'link'} onClick={() => onButton(b)}>
+                        disabled={busy || historyBusy} onClick={() => onButton(b)}>
                         {b.label}
                       </button>
                     ))}
                   </div>
                 )}
-                <span className="t">{m.time}</span>
+                {m.time && <span className="t">{m.time}</span>}
               </div>
-              {!isUser && !m.system && (
+              {!isUser && !m.system && m.id !== GREETING.id && (
                 <div className="msg-actions">
                   <button className={'msg-action' + (copiedId === m.id ? ' done' : '')} onClick={() => copy(m)}>
                     {copiedId === m.id ? <IconCheck /> : <IconCopy />}
@@ -229,15 +524,28 @@ export default function ChatScreen({ seed, onConsumeSeed, onBack, onProfileChang
       </div>
 
       <div className="inputbar">
-        <input type="text" value={input} onChange={(e) => setInput(e.target.value)}
+        <input ref={inputRef} aria-label="Сообщение" type="text" value={input} maxLength={2000}
+          onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()} placeholder="Задайте свой вопрос" />
-        <button className="send-btn" disabled={!input.trim() || busy} onClick={() => send()} aria-label="Отправить">
+        <VoiceInput active={active} disabled={busy} onDraft={(spoken) => {
+          setInput((value) => [value.trimEnd(), spoken].filter(Boolean).join(' ').slice(0, 2000));
+          inputRef.current?.focus();
+        }} />
+        <button className="send-btn" disabled={!input.trim() || busy || historyBusy} onClick={() => send()} aria-label="Отправить">
           <IconSend />
         </button>
       </div>
 
+      {historyOpen && (
+        <ChatHistoryPanel chats={visibleChats} currentId={chatId}
+          busy={historyBusy || handoffPending.current || (busy && (!chatId || chatPreview))}
+          loading={historyLoading} error={historyError} operatorDisabled={busy}
+          onRetry={() => { setHistoryError(''); setHistoryRetry((value) => value + 1); }} onClose={closeHistory}
+          onNew={() => openChat(null)} onSelect={openChat} onRename={renameChat} onDelete={deleteChat}
+          onOperator={() => { closeHistory(); setQuestionContext(''); send('Соедините с оператором', undefined, ''); }} />
+      )}
       {topUp && <TopUpSheet amount={topUp.amount} onClose={() => setTopUp(null)}
-        onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Если вы оплатили на странице оплаты, баланс уже обновился.' }); onProfileChanged?.(); }} />}
+        onDone={() => { setTopUp(null); push({ role: 'assistant', system: true, text: 'Оплата подтверждена стендом. Проверьте обновлённый баланс или повторите диагностику.' }); onProfileChanged?.(); }} />}
       {sheet && <ServiceSheet button={sheet} onDone={onServiceDone} onClose={() => setSheet(null)} />}
     </>
   );
