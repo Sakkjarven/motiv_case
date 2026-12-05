@@ -128,6 +128,48 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connection_clarification_does_not_repeat_after_reopening(self):
+        class Stand:
+            async def token_password(self, username, password):
+                return SimpleNamespace(access_token="account-token", refresh_token=None, expires_in=600)
+
+            async def get_profile(self, token):
+                return SimpleNamespace(owner_id="account")
+
+        class Reader:
+            async def read_profile(self):
+                return profile()
+
+        @asynccontextmanager
+        async def open_reads(*_args):
+            yield Reader()
+
+        origin = {"Origin": "http://localhost:3000"}
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "chat.db")
+            app = main.create_app(stand=Stand(), db=database, cookie_secure=False)
+            try:
+                with patch.object(main, "open_stand_reads", open_reads), patch.object(
+                    main, "classifier", IntentClassifier(use_llm=False)
+                ):
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+                    ) as client:
+                        await client.post("/api/session/login", json={"username": "03", "password": "test"}, headers=origin)
+                        created = await client.post("/api/conversations", json={}, headers=origin)
+                        conversation_id = created.json()["id"]
+                        first = await client.post("/api/chat", json={"message": "Нет сети", "conversation_id": conversation_id}, headers=origin)
+                        self.assertIn(main.CONNECTION_QUESTION, first.text)
+                        await client.get(f"/api/conversations/{conversation_id}")
+                        second = await client.post("/api/chat", json={"message": "нет сети, со вчера", "conversation_id": conversation_id}, headers=origin)
+                        events = [json.loads(line[6:]) for line in second.text.splitlines() if line.startswith("data: ")]
+                        self.assertNotIn(main.CONNECTION_QUESTION, second.text)
+                        self.assertIn("уточнение получил", events[-1]["text"])
+                        self.assertEqual(events[-1]["buttons"][0]["text"], "Соедините с оператором")
+                        self.assertFalse(any(event["type"] == "handoff" for event in events))
+            finally:
+                database.close()
+
     async def test_store_session_bound_turn_with_live_profile_shape(self):
         class Stand:
             async def token_password(self, username, password):

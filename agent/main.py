@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 FOREIGN_REPLY = "Я могу проверять данные только номера, под которым вы вошли в приложение."
 CLARIFY = "Уточните, что проверить: интернет, звонки, тариф, баланс или списания?"
+CONNECTION_QUESTION = ("Что именно происходит: нет сети, не проходят исходящие или входящие звонки? "
+                       "Укажите место и когда началась проблема. Если нужна помощь специалиста, передам результаты проверки.")
 _DOC_URLS = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
 _MARKUP = str.maketrans("", "", "<>[]{}*_`“”")
 _DECIMAL = re.compile(r"-?\d{1,12}(?:[.,]\d{1,3})?")
@@ -189,6 +191,13 @@ async def handle(msg: ChatIn, bearer: str):
         yield {"type": "handoff", "summary": "Обращение требует оператора. Текущий баланс: " + balance,
                "question": _text(conversations.sanitize_replika(text), 500), "checked": ["Профиль текущего абонента"], "intent": "operator_requested"}
         return
+    last_assistant = next((item.content for item in reversed(msg.history) if item.role == "assistant"), "")
+    if CONNECTION_QUESTION in last_assistant and not re.search(
+        r"тариф|баланс|списан|пополн|роуминг|гигабайт", text, re.I
+    ):
+        yield message("Спасибо, уточнение получил. По доступным данным не могу установить причину проблемы со связью. "
+                      "Передать обращение оператору?", [operator_button()])
+        return
     if re.fullmatch(r"\s*(?:интернет|инет)\s*[?!.]*", text, re.I):
         yield message("Интернет пропал, работает медленно или хотите узнать остаток ГБ?")
         return
@@ -265,8 +274,7 @@ async def handle(msg: ChatIn, bearer: str):
                 yield payment_event(profile)
                 sent = True
             if Intent.NO_CONNECTION in result.intents and not internet:
-                yield message("Что именно происходит: нет сети, не проходят исходящие или входящие звонки? "
-                              "Укажите место и когда началась проблема. Если нужна помощь специалиста, передам результаты проверки.", [operator_button()])
+                yield message(CONNECTION_QUESTION, [operator_button()])
                 sent = True
             rows = _profile_rows(profile, result.intents)
             if rows:
