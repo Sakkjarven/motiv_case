@@ -9,6 +9,7 @@ import httpx
 
 if __package__:
     from .contracts import StandError
+    from .chat_scenarios import message, operator_button
     from .dialog_contracts import EvidenceBundle, EvidenceReadPort, NextStep, TopicRequest, TurnContext, Understanding
     from .evidence_charges import collect_charge_evidence
     from .evidence_knowledge import collect_knowledge, resolve_knowledge_context
@@ -17,6 +18,7 @@ if __package__:
     from .stand_reads import StandProtocolError
 else:
     from contracts import StandError
+    from chat_scenarios import message, operator_button
     from dialog_contracts import EvidenceBundle, EvidenceReadPort, NextStep, TopicRequest, TurnContext, Understanding
     from evidence_charges import collect_charge_evidence
     from evidence_knowledge import collect_knowledge, resolve_knowledge_context
@@ -190,5 +192,17 @@ async def collect_evidence(
         for result in apn_results:
             result.next_step = NextStep(kind="advise", guidance="Подтверждённая инструкция по настройке APN сейчас недоступна.")
             result.events = [event for event in result.events if event.get("type") != "message"]
+    if "kb_tethering_instruction" in knowledge.missing and (
+        knowledge.next_step is None or "инструкц" in (knowledge.next_step.guidance or "").casefold()
+    ):
+        # Keep one short statement and a concrete next step instead of two
+        # near-identical "instruction unavailable" sentences.
+        knowledge.events = [event for event in knowledge.events if event.get("type") != "message"]
+        knowledge.events.append(message("Проверенной инструкции по настройке раздачи сейчас нет.",
+                                        [operator_button()]))
+        knowledge.next_step = NextStep(
+            kind="ask", guidance="Проверьте настройки точки доступа APN. Сообщите, помогло ли это.",
+            pending_kind="apn_result",
+        )
     bundles.append(knowledge)
     return _merge(bundles)

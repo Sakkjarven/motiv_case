@@ -40,6 +40,9 @@ SYSTEM_PROMPT = """Ты ассистент поддержки МОТИВ. Отв
 
 Перескажи справку в пределах её области действия. Общая статья о роуминге не подтверждает
 цену и покрытие в конкретной стране. Если цена или покрытие не подтверждены, скажи об этом.
+Если абонент спрашивает, активировался ли тариф, прошла ли оплата или списалась ли абонплата,
+ответь по существу. Возьми подтверждённый статус из facts. Если подтверждённого статуса нет,
+прямо скажи, что подтвердить его нельзя, и назови тариф и абонплату из facts.
 Сигнал телефона по профилю не измеряется. Не обещай покрытие, оплату, подключение и передачу
 оператору. Если сервер подтвердил статус, назови его через маркер статуса. Не запрашивай
 и не повторяй ФИО, телефон, пароли, данные карты и SMS-коды. Не вставляй ссылки, кнопки,
@@ -182,6 +185,44 @@ _RATE_BASIS = re.compile(
 _VALUE_MODIFIER = re.compile(r"(?:[+\-−*/×÷]|\b(?:плюс|минус))\s*$", re.I)
 _NEXT_DATE = re.compile(r"\b(?:следующ\w*|ближайш\w*|предстоящ\w*)\b", re.I)
 _PAST_DATE = re.compile(r"\b(?:предыдущ\w*|прошл\w*|последн\w*|предпоследн\w*)\b", re.I)
+
+# A follow-up may ask whether a tariff/operation has already taken effect. The
+# answer must speak to that status instead of repeating the generic tariff card.
+_STATUS_QUESTION = re.compile(
+    r"\b(?:тариф\w*|абонплат\w*|оплат\w*|плат[её]ж\w*|пополнени\w*|баланс\w*)\b"
+    r"[^.!?\n]{0,70}\b(?:активир\w*|активн\w*|подключ\w*|подключен\w*|включ\w*|"
+    r"сработал\w*|заработал\w*|прош[её]л\w*|прошл[аои]|списал\w*|списан[аоы]|зачислен\w*|"
+    r"обновил\w*|обновлен\w*|пополнил\w*|действ\w*)\b"
+    r"|\bстатус\w*\b[^.!?\n]{0,70}\b(?:тариф\w*|абонплат\w*|оплат\w*|плат[её]ж\w*)\b"
+    r"|\b(?:активир\w*|активн\w*)\b[^.!?\n]{0,50}\bтариф\w*",
+    re.I,
+)
+_STATUS_CLAIM = re.compile(
+    r"\b(?:тариф\w*|абонплат\w*|услуг\w*|опци\w*|симк\w*|sim)\w*[^.!?\n]{0,50}"
+    r"\b(?:активир\w*|активирован\w*|активн\w*|подключ\w*|подключен\w*|включ\w*|"
+    r"сработал\w*|заработал\w*|действует|начал\w*\s+действ\w*)\b"
+    r"|\b(?:абонплат\w*|плат[её]ж\w*|оплат\w*|деньг\w*)\b[^.!?\n]{0,40}"
+    r"\b(?:списал\w*|списан[аоы]|зачислен\w*|прош[её]л\w*|прошла)\b",
+    re.I,
+)
+_NEGATED_CLAIM = re.compile(r"\bне\s+(?:был[аио]?\s+|успел[аи]?\s+|мог\w*\s+)?$", re.I)
+_STATUS_TOPIC = re.compile(
+    r"\b(?:тариф\w*|абонплат\w*|статус\w*|актив\w*|подключ\w*|оплат\w*|списан\w*|баланс\w*)\b",
+    re.I,
+)
+_STATUS_CUE = re.compile(
+    r"\b(?:активир\w*|активн\w*|подключ\w*|включ\w*|сработал\w*|заработал\w*|"
+    r"прош[её]л\w*|прошл[аои]|списал\w*|списан[аоы]|зачислен\w*|обновил\w*|обновлен\w*|"
+    r"действу\w*|статус\w*)\b",
+    re.I,
+)
+_GENERIC_CARD_FALLBACK = re.compile(r"Результаты проверки в карточке(?:\.{1,3}|…)?", re.I)
+_UNAVAILABLE_INSTRUCTION = re.compile(
+    r"^(?:(?:проверенной|подтвержд[её]нн\w*|точной|готовой)\s+)?инструкц\w*\b"
+    r"[^.!?]*\b(?:нет|недоступн\w*|отсутству\w*)\b[^.!?]*$",
+    re.I,
+)
+_PAYMENT_FACT_ORDER = ("payment_limit", "minimum_payment", "minimum_topup", "last_payment_amount")
 
 
 def _without_controls(text: str) -> str:
@@ -435,11 +476,216 @@ def _render(
     return rendered if len(rendered) <= limit and _is_plain(rendered) else None
 
 
+def _status_question(request: AnswerInput) -> bool:
+    if (
+        request.understanding.scope != "motiv"
+        or request.understanding.act == "social"
+        or request.allow_handoff_summary
+    ):
+        return False
+    topics = {item.topic for item in request.understanding.requests}
+    if topics - {"tariff", "payment", "balance"}:
+        return False
+    if _STATUS_QUESTION.search(request.turn.text):
+        return True
+    focus = request.turn.context.focus
+    return bool(
+        focus and focus.topic == "tariff" and _STATUS_CUE.search(request.turn.text)
+        and all(item.topic == "tariff" for item in request.understanding.requests)
+    )
+
+
+def _claims_status(text: str) -> bool:
+    plain = _MARKER.sub(" ", text)
+    for clause in re.split(r"[.!?;\n]", plain):
+        for claim in _STATUS_CLAIM.finditer(clause):
+            prefix = clause[:claim.start()]
+            if _UNCERTAIN.search(prefix) or _NEGATED_CLAIM.search(prefix):
+                continue
+            return True
+    return False
+
+
+def _cited_status_fact(text: str, facts: Mapping[str, Fact]) -> bool:
+    status = _subscription_status_fact(facts)
+    return bool(status and status.id in set(_MARKER.findall(text)))
+
+
+def _plain_fact_sentence(fact: Fact) -> str:
+    value = fact.display_value.strip().rstrip(".")
+    if not value or not _is_plain(value):
+        return ""
+    if fact.id == "tariff_name":
+        return f"Ваш тариф — «{value}»."
+    sentence = f"{fact.label.rstrip('.')} — {value}."
+    return sentence if _is_plain(sentence) else ""
+
+
+def _subscription_status_fact(facts: Mapping[str, Fact]) -> Fact | None:
+    for fact in facts.values():
+        label = _fold(fact.label)
+        if fact.id == "subscription_status" or (
+            fact.kind == "status" and "статус" in label and "абонплат" in label
+        ):
+            return fact
+    return None
+
+
+def _status_sentence(fact: Fact) -> str:
+    value = fact.display_value.strip().rstrip(".")
+    if not value or not _is_plain(value):
+        return ""
+    folded = _fold(value)
+    if "нет статуса неснятой абонплаты" in folded:
+        return "По данным профиля статус тарифа — активирован, неснятой абонплаты нет."
+    if "абонплата не списана" in folded:
+        return (
+            "По данным профиля абонплата пока не списана; "
+            "подтвердить активацию тарифа по этим данным нельзя."
+        )
+
+    sentence = f"По данным профиля {fact.label.rstrip('.')} — {value}."
+    return sentence if _is_plain(sentence) else ""
+
+
+def _status_answer(request: AnswerInput, facts: Mapping[str, Fact]) -> str:
+    if not re.search(r"\b(?:тариф|абонплат)\w*", request.turn.text, re.I):
+        return _payment_status_answer(request, facts)
+    status = _subscription_status_fact(facts)
+    parts = [_status_sentence(status)] if status else [
+        "По данным профиля статус активации тарифа не подтверждён.",
+    ]
+    for fact_id in ("tariff_name", "subscription_fee"):
+        fact = facts.get(fact_id)
+        sentence = _plain_fact_sentence(fact) if fact else ""
+        if sentence:
+            parts.append(sentence)
+    guidance = _safe_status_guidance(request)
+    if guidance:
+        parts.append(guidance)
+        return " ".join(part for part in parts if part)[:1800].rstrip()
+    parts.append("Проверьте статус в приложении МОТИВ.")
+    return " ".join(part for part in parts if part)[:1800].rstrip()
+
+
+def _payment_status_answer(request: AnswerInput, facts: Mapping[str, Fact]) -> str:
+    parts = []
+    amount = facts.get("last_payment_amount")
+    date = facts.get("last_payment_date")
+    if amount:
+        sentence = _plain_fact_sentence(amount)
+        if sentence and date and _is_plain(date.display_value):
+            sentence = f"{sentence.rstrip('.')} от {date.display_value}."
+        if sentence:
+            parts.append(sentence)
+            parts.append("Если вы пополняли позже, платёж ещё не отражён в профиле.")
+    else:
+        parts.append("По данным профиля подтвердить, что платёж прошёл, сейчас нельзя.")
+    for fact_id in ("payment_limit", "balance"):
+        fact = facts.get(fact_id)
+        sentence = _plain_fact_sentence(fact) if fact else ""
+        if sentence:
+            parts.append(sentence)
+            break
+    guidance = _safe_status_guidance(request)
+    if guidance:
+        parts.append(guidance)
+        return " ".join(part for part in parts if part)[:1800].rstrip()
+    parts.append("Проверьте статус платежа в приложении МОТИВ.")
+    return " ".join(part for part in parts if part)[:1800].rstrip()
+
+
+def _safe_status_guidance(request: AnswerInput) -> str:
+    if not request.next_step or request.next_step.kind != "advise":
+        return ""
+    guidance = request.next_step.guidance.strip().rstrip(".")
+    if guidance and _is_plain(guidance) and not _unverified_assertion(guidance):
+        return guidance + "."
+    return ""
+
+
+def _append_status_facts(text: str, request: AnswerInput, facts: Mapping[str, Fact]) -> str:
+    used = set(_MARKER.findall(text))
+    folded = _fold(text)
+    additions = []
+    status = _subscription_status_fact(facts)
+    if status and "абонплат" not in folded:
+        sentence = _status_sentence(status)
+        if sentence and _fold(sentence) not in folded:
+            additions.append(sentence)
+            folded = _fold(f"{folded} {sentence}")
+    for fact_id in request.required_fact_ids:
+        if fact_id in used:
+            continue
+        fact = facts.get(fact_id)
+        sentence = _plain_fact_sentence(fact) if fact else ""
+        if sentence and _fold(sentence) not in folded:
+            additions.append(sentence)
+            folded = _fold(f"{folded} {sentence}")
+    if not additions:
+        return text
+    combined = " ".join([text.rstrip(), *additions])
+    return combined if len(combined) <= 1800 and _is_plain(combined) else text
+
+
+def _dedupe_unavailable_instructions(text: str) -> str:
+    kept = []
+    seen = False
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        stripped = sentence.strip()
+        if _UNAVAILABLE_INSTRUCTION.match(stripped.strip(".!?")):
+            if seen:
+                continue
+            seen = True
+        kept.append(stripped)
+    return " ".join(part for part in kept if part)
+
+
+def _payment_context(request: AnswerInput) -> bool:
+    return (
+        any(item.topic == "payment" for item in request.understanding.requests)
+        or bool(request.next_step and request.next_step.kind == "offer_topup")
+    )
+
+
+def _payment_fact_sentences(request: AnswerInput) -> list[str]:
+    by_id = {fact.id: fact for fact in request.facts}
+    sentences = []
+    for fact_id in _PAYMENT_FACT_ORDER:
+        fact = by_id.get(fact_id)
+        sentence = _plain_fact_sentence(fact) if fact else ""
+        if sentence and sentence not in sentences:
+            sentences.append(sentence)
+        if len(sentences) == 2:
+            break
+    return sentences
+
+
+def _improved_fallback(request: AnswerInput) -> str:
+    text = _dedupe_unavailable_instructions(request.fallback_text)
+    if _GENERIC_CARD_FALLBACK.search(text) and _payment_context(request):
+        sentences = _payment_fact_sentences(request)
+        if sentences:
+            text = _GENERIC_CARD_FALLBACK.sub(lambda _match: " ".join(sentences), text, count=1)
+    if request.next_step and request.next_step.kind == "offer_topup":
+        guidance = request.next_step.guidance.strip().rstrip(".")
+        if guidance and _fold(guidance) not in _fold(text):
+            text = f"{text.rstrip()} {guidance}."
+    return text[:1800].rstrip() or request.fallback_text
+
+
+def _fallback_answer(request: AnswerInput) -> RenderedAnswer:
+    if _status_question(request):
+        return RenderedAnswer(text=_status_answer(request, {fact.id: fact for fact in request.facts}),
+                              source="fallback")
+    return RenderedAnswer(text=_improved_fallback(request), source="fallback")
+
+
 async def compose_answer(
     request: AnswerInput, *, model: CompletionPort, deadline: float,
 ) -> RenderedAnswer:
     """Perform at most one completion and render only validated subscriber text."""
-    fallback = RenderedAnswer(text=request.fallback_text, source="fallback")
+    fallback = _fallback_answer(request)
     try:
         user_content, facts, available_articles = _model_input(request)
         timeout = min(deadline - time.monotonic(), _MAX_SECONDS)
@@ -461,9 +707,19 @@ async def compose_answer(
     if any(article_id not in available_articles for article_id in draft.article_ids):
         return fallback
     used = set(_MARKER.findall(draft.text))
+    cited_articles = [available_articles[article_id] for article_id in draft.article_ids]
+    if _status_question(request):
+        if (_claims_status(draft.text) and not _cited_status_fact(draft.text, facts)) or not (
+            _STATUS_TOPIC.search(_MARKER.sub(" ", draft.text))
+        ):
+            return fallback
+        text = _render(draft.text, request=request, facts=facts, articles=cited_articles, limit=1800)
+        if text is None:
+            return fallback
+        return RenderedAnswer(text=_append_status_facts(text, request, facts), source="model")
+
     if not required.issubset(used) or any(group.isdisjoint(used) for group in groups):
         return fallback
-    cited_articles = [available_articles[article_id] for article_id in draft.article_ids]
     text = _render(draft.text, request=request, facts=facts, articles=cited_articles, limit=1800)
     if text is None:
         return fallback

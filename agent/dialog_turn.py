@@ -92,6 +92,17 @@ MENU_REPLIES = {
 REASSURANCE = re.compile(
     r"(?:проблем\w*\s+нет|вс[её]\s+(?:в\s+)?порядке|вс[её]\s+ок|ничего\s+не\s+беспокоит)"
 )
+# Короткие подтверждения и «заполнители» после ответа.  Их нельзя отправлять
+# в модель: она либо повторяет прошлый ответ, либо разбирает реплику как новый
+# запрос.  Согласие/отказ обрабатываются раньше этой ветки.
+FILLER = re.compile(
+    r"(?:(?:и\s+)?вс[её]|ну|да|ок(?:ей)?|понял[а]?|понятно|ясно|хорошо|ладно|ага|угу)"
+)
+FILLER_REPLY = "Понял. Если появятся другие вопросы — напишите."
+FILLER_REPLY_NO_CONTEXT = "Хорошо. Если появятся вопросы — напишите."
+WHITE_LIST_CONTEXT = re.compile(
+    r"бел\w*\s+спис\w*|whitelist|white[ _-]?list|региональн\w*\s+ограничен\w*"
+)
 # «Всё в порядке?» про баланс или остатки — вопрос об услуге, а не светская реплика.
 SERVICE_CUE = re.compile(
     r"\b(?:баланс\w*|балик\w*|тариф\w*|остат\w*|гб|гиг\w*|интернет\w*|инет|связ\w*|звонк\w*|"
@@ -347,6 +358,37 @@ def _declined_pending(turn: TurnInput) -> bool:
     return bool(pending and pending.kind in {"operator_confirmation", "service_choice"} and (
         DECLINE.fullmatch(_short(turn.text).strip("«»\"")) or DECLINE_ACTION.search(_short(turn.text))
     ))
+
+
+def _filler_reply(turn: TurnInput) -> str | None:
+    """A safe local answer for «и все», «ну», «ок» and similar short fillers."""
+    short = _short(turn.text)
+    if not FILLER.fullmatch(short):
+        return None
+    pending = turn.context.pending
+    # «Да» is consent for the open question, and «да/нет» are explicit step
+    # results.  Those routes must keep working exactly as before.
+    if pending and pending.kind in {
+        "operator_confirmation", "service_choice", "apn_result", "airplane_mode_result",
+    } and (CONSENT.fullmatch(short) or DECLINE.fullmatch(short) or short in {"да", "нет"}):
+        return None
+    has_context = bool(turn.context.focus or pending or turn.context.related or turn.context.history)
+    return FILLER_REPLY if has_context else FILLER_REPLY_NO_CONTEXT
+
+
+def _white_list_context(turn: TurnInput) -> bool:
+    """Whether the current internet focus still refers to the regional white list."""
+    focus = turn.context.focus
+    if focus is None or focus.topic != "internet" or turn.context.related:
+        return False
+    if focus.slots.device_topic == "white_list":
+        return True
+    if _normalized(focus.slots.service_name or "").strip() == "белый список":
+        return True
+    # The marker used to be dropped by a vague follow-up; the recent dialog
+    # still carries enough context to keep the white-list timeline question.
+    history = " ".join(item.content for item in turn.context.history[-6:])
+    return bool(WHITE_LIST_CONTEXT.search(_normalized(history)))
 
 
 def _authorized_operator(turn: TurnInput, *, trusted_context: bool) -> bool:
@@ -616,8 +658,11 @@ def _local_understanding(turn: TurnInput) -> Understanding:
         whitelist = []
         if not requests and re.search(r"\b(?:ru\s*tube|рутуб\w*)\b", text):
             whitelist.append("availability")
-        if focus.slots.device_topic == "white_list" and not requests and re.search(
-            r"\bкогда(?:\s+(?:заработ\w*|сним\w*|восстанов\w*))?(?=\s*[?!.]|\s*$)", text
+        if _white_list_context(turn) and not requests and re.search(
+            r"\bкогда\b(?=\s*[?!.]|\s*$)"
+            r"|\bкогда\b.{0,40}\b(?:заработ\w*|сним\w*|восстанов\w*|верн\w*|законч\w*)\b"
+            r"|\b(?:сколько|как\s+долго)\b.{0,30}\b(?:ждать|продлится|будет\s+работать)\b",
+            text,
         ):
             whitelist.append("timeline")
         if whitelist:
@@ -734,6 +779,8 @@ def _local_understanding(turn: TurnInput) -> Understanding:
                 if item.slots.symptom:
                     item.refers_to = pending.id
         return Understanding(scope="motiv", act=act, requests=requests[:3])
+    if _filler_reply(turn):
+        return Understanding(scope="motiv", act="social", requests=[])
     if SOCIAL.fullmatch(text + " "):
         return Understanding(scope="motiv", act="social", requests=[])
     if not TELECOM.search(text) and (OFF_TOPIC.search(text) or EXPLICIT_OFF_TOPIC.search(text)):
@@ -805,6 +852,10 @@ _SLOT_CHOICES = {
     "whitelist_query": {"availability", "timeline"},
 }
 _RESOURCE_VALUES = {"rutube": "rutube", "рутуб": "rutube"}
+_DEVICE_TOPIC_VALUES = {
+    "white_list": "white_list", "whitelist": "white_list", "white list": "white_list",
+    "белый список": "white_list", "белый_список": "white_list",
+}
 
 
 def _clean_model_slots(raw) -> dict:
@@ -820,6 +871,12 @@ def _clean_model_slots(raw) -> dict:
             if not isinstance(value, str):
                 continue
             value = _LOCATION_ALIASES.get(value.strip().casefold())
+            if value is None:
+                continue
+        elif key == "device_topic":
+            if not isinstance(value, str):
+                continue
+            value = _DEVICE_TOPIC_VALUES.get(value.strip().casefold())
             if value is None:
                 continue
         elif key in _SLOT_CHOICES:
@@ -847,6 +904,30 @@ def _clean_model_slots(raw) -> dict:
     return cleaned
 
 
+_ROUTE_FAMILY = {"internet", "connection", "calls"}
+
+
+def _clean_model_route(item: dict) -> None:
+    """Drop a model intent that contradicts its topic inside one topic family.
+
+    GigaChat sometimes answers an internet follow-up with
+    ``topic=internet, intent=no_connection``.  The request is still valid:
+    only the extra intent is wrong, so it should not invalidate the whole turn.
+    """
+    intent_value, topic = item.get("intent"), item.get("topic")
+    if not isinstance(intent_value, str) or not isinstance(topic, str):
+        return
+    try:
+        intent = Intent(intent_value)
+    except ValueError:
+        return
+    expected = INTENT_TOPIC.get(intent)
+    if expected and expected != topic and {expected, topic} <= _ROUTE_FAMILY and not (
+        intent == Intent.NO_CONNECTION and topic == "calls"
+    ):
+        item["intent"] = None
+
+
 def _clean_model_payload(data) -> dict:
     if not isinstance(data, dict):
         return data
@@ -862,6 +943,7 @@ def _clean_model_payload(data) -> dict:
         if not isinstance(item, dict):
             continue
         item = dict(item)
+        _clean_model_route(item)
         item["slots"] = _clean_model_slots(item.get("slots"))
         reference = item.setdefault("refers_to", None)
         if reference is not None and (not isinstance(reference, str)
@@ -1454,6 +1536,10 @@ def _essential_facts(understood: Understanding, evidence: EvidenceBundle) -> set
                          and fact.id.startswith("service_") and not (topics & {"internet", "charges"}))
     if "payment" in topics or evidence.next_step and evidence.next_step.kind == "offer_topup":
         essential.add("minimum_payment" if "minimum_payment" in ids else "minimum_topup")
+        # The payment fallback must show the available limit (or the last
+        # payment) instead of only pointing at the card.
+        essential.update(fact.id for fact in evidence.facts if fact.subject_ref == "payment"
+                         or fact.kind in {"minimum_topup", "minimum_payment"})
     if "roaming" in topics:
         essential.update(fact.id for fact in evidence.facts if fact.kind == "kb_number")
     if "charges" in topics:
@@ -1493,6 +1579,8 @@ def _fallback_text(turn: TurnInput, understood: Understanding, evidence: Evidenc
         return BOUNDARY_TEXT
     if understood.act == "social":
         text = _short(turn.text)
+        if filler := _filler_reply(turn):
+            return filler
         if "спасибо" in text or "благодарю" in text:
             return "Пожалуйста! Если появится ещё вопрос, напишите."
         if REASSURANCE.search(text) and not SERVICE_CUE.search(text):
@@ -1529,7 +1617,11 @@ def _fallback_text(turn: TurnInput, understood: Understanding, evidence: Evidenc
         instruction = _device_instruction(understood, evidence, include_apn=apn_step)
         if instruction and instruction not in parts:
             parts.insert(0, instruction)
-        elif explicit_device and not parts:
+        elif explicit_device and not parts and not (
+            step and "инструкц" in _normalized(step.detail.guidance)
+        ):
+            # Do not duplicate the server guidance below with a second
+            # near-identical «instruction unavailable» phrase.
             parts.append("Проверенной инструкции по этой настройке сейчас нет.")
     elif step and evidence.next_step and evidence.next_step.kind == "advise" and APN.search(
         _normalized(evidence.next_step.guidance)

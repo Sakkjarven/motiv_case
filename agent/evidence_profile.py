@@ -410,6 +410,54 @@ def _service_facts(result: EvidenceBundle, now: datetime, offer: ServiceOffer) -
     _check(result, name, status)
 
 
+def _compact_money(amount: int) -> str:
+    """Render whole rubles without kopecks so card rows stay distinct from prose facts."""
+    return f"{amount // 100} ₽" if amount % 100 == 0 else format_money(amount)
+
+
+def _service_action_rows(offer: ServiceOffer, action: str) -> list[dict[str, str]]:
+    verb = "Подключение" if action == "activate" else "Отключение"
+    return [
+        {"label": "Стоимость", "value": f"{_compact_money(offer.price_kopecks)}, {_display(offer.period, 80)}"},
+        {"label": "Условия", "value": f"{_display(offer.conditions, 300)} Подтверждение вручную."},
+        {"label": "Действие", "value": f"{verb} с подтверждением"},
+    ]
+
+
+def _package_proposals(facts: BillingFacts) -> tuple[ServiceProposal, ...]:
+    """Catalog-backed traffic offers; payment and activation stay manual."""
+    if facts.active_service_ids is None:
+        return ()
+    proposals = []
+    for service_id in (1740, 1249):
+        for offer in facts.offers:
+            if offer.service_id != service_id or offer.is_active or not offer.can_activate:
+                continue
+            if service_id in facts.active_service_ids:
+                continue
+            proposals.append(ServiceProposal(offer, "activate"))
+            break
+    return tuple(proposals)
+
+
+def _append_service_offers(result: EvidenceBundle, now: datetime, proposals: tuple[ServiceProposal, ...],
+                           buttons: list[dict], rows: list[dict[str, str]]) -> bool:
+    added = False
+    for proposal in proposals:
+        offer = proposal.offer
+        if not _safe_offer(offer):
+            continue
+        _service_facts(result, now, offer)
+        button = service_button(proposal)
+        verb = "Отключить" if proposal.action == "deactivate" else "Подключить"
+        button["label"] = f"{verb} «{_display(offer.name, 100)}»"
+        buttons.append(button)
+        rows.append({"label": _display(offer.name, 100), "value": format_money(offer.price_kopecks)})
+        rows.append({"label": "Условия", "value": _display(offer.conditions, 300)})
+        added = True
+    return added
+
+
 def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, facts: BillingFacts,
               context: TurnContext, now: datetime) -> None:
     slow = request.slots.symptom == "slow" or request.intent == Intent.SLOW_INTERNET
@@ -417,6 +465,42 @@ def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, f
     _internet_checks(result, now, facts, diagnosis)
     rows = _rows(result.facts)
     _internet_output(result, now, diagnosis, slow=slow)
+    exhaustion = request.slots.package_exhausted is True
+    purchase_question = request.slots.cooldown_check == "package_purchase"
+    if diagnosis.cause == InternetCause.SIM_COOLDOWN and (exhaustion or purchase_question):
+        proposals = _package_proposals(facts)
+        if exhaustion or proposals:
+            # The regulation reports cooling first, but an exhausted package or an
+            # explicit purchase question still needs the confirmed catalog offer.
+            if facts.internet_gb is not None:
+                _allowance(result, now, "internet_gb", "Остаток интернета", facts.internet_gb, "ГБ")
+            _balance(result, now, facts)
+            rows = _rows(result.facts)
+            buttons: list[dict] = []
+            offered = _append_service_offers(result, now, proposals, buttons, rows)
+            if purchase_question and offered:
+                offers_text = ", ".join(
+                    f"«{_display(proposal.offer.name, 100)}» — {_compact_money(proposal.offer.price_kopecks)}"
+                    for proposal in proposals if _safe_offer(proposal.offer)
+                )
+                result.events.append(message(
+                    f"Можно подключить {offers_text}. Подключение подтвердите вручную.",
+                ))
+            if purchase_question and not exhaustion:
+                guidance = "Покупка пакета не снимает охлаждение SIM."
+                if offered:
+                    guidance += " Пакет добавит трафик; подключение подтвердите вручную."
+                guidance += f" {_SIM_SMS}"
+            elif offered:
+                guidance = ("Покупка пакета или досрочная перезагрузка тарифа добавят трафик, но не снимут охлаждение. "
+                            "Подключение подтвердите вручную. Для снятия охлаждения пройдите проверку по ссылке из SMS от МОТИВ.")
+            else:
+                guidance = ("Доступные пакеты для добавления трафика по профилю не подтверждены. "
+                            "Для снятия охлаждения пройдите проверку по ссылке из SMS от МОТИВ.")
+            result.next_step = NextStep(kind="advise", pending_kind="sim_cooldown", guidance=guidance)
+            if rows or buttons:
+                result.events.append(card("Проверка интернета", rows, buttons))
+            return
     if request.slots.cooldown_check == "sms_completed":
         _check(result, SIM_SMS_CHECK_LABEL, SIM_SMS_REPORTED, source="user_report")
     if diagnosis.cause == InternetCause.SIM_COOLDOWN:
@@ -448,17 +532,7 @@ def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, f
         _charge_date(result, now, profile)
         rows.extend(_rows(result.facts[previous_count:]))
         result.next_step = NextStep(kind="advise", guidance="Дождитесь следующего списания абонплаты для обновления пакета.")
-    for proposal in diagnosis.services:
-        offer = proposal.offer
-        if not _safe_offer(offer):
-            continue
-        _service_facts(result, now, offer)
-        button = service_button(proposal)
-        verb = "Отключить" if proposal.action == "deactivate" else "Подключить"
-        button["label"] = f"{verb} «{_display(offer.name, 100)}»"
-        buttons.append(button)
-        rows.append({"label": _display(offer.name, 100), "value": format_money(offer.price_kopecks)})
-        rows.append({"label": "Условия", "value": _display(offer.conditions, 300)})
+    _append_service_offers(result, now, diagnosis.services, buttons, rows)
     if any(button["kind"] == "service" for button in buttons):
         result.next_step = NextStep(kind="offer_service", guidance="Выберите услугу, если готовы подтвердить изменение вручную.")
     elif diagnosis.cause in {InternetCause.MOBILE_INTERNET_MISSING, InternetCause.ACCESSIBLE_INTERNET}:
@@ -526,7 +600,8 @@ def _service(result: EvidenceBundle, request: TopicRequest, profile: Mapping, fa
         offer = matches[0]
         _service_facts(result, now, offer)
         buttons = []
-        if eligible(offer):
+        actionable = eligible(offer)
+        if actionable:
             proposal = ServiceProposal(offer, action)
             button = service_button(proposal)
             button["label"] = "Подключить" if action == "activate" else "Отключить"
@@ -534,7 +609,14 @@ def _service(result: EvidenceBundle, request: TopicRequest, profile: Mapping, fa
             result.next_step = NextStep(kind="offer_service", guidance="Изменение услуги нужно подтвердить вручную.")
         elif action:
             result.missing.append("service_action_unavailable")
-        result.events.append(card(_display(offer.name, 100), _rows(result.facts), buttons))
+        if action and actionable:
+            verb = "Подключение" if action == "activate" else "Отключение"
+            title = f"{verb} услуги «{_display(offer.name, 100)}»"
+            rows = _service_action_rows(offer, action)
+        else:
+            title = _display(offer.name, 100)
+            rows = _rows(result.facts)
+        result.events.append(card(title, rows, buttons))
     elif action:
         if name or (view == "paid_subscriptions" and not any(eligible(offer) for offer in offers)):
             result.missing.append("service_action_unavailable")
