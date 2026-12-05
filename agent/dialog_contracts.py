@@ -25,6 +25,7 @@ Topic = Literal[
 ]
 Aspect = Literal["calls", "internet", "sms", "tariff", "balance"]
 MenuTopic = Literal["internet", "calls", "charges", "other"]
+ActionId = Literal["apn", "tethering", "package_exhausted", "package_remaining", "topup"]
 Outcome = Literal["answered", "needs_input", "off_topic", "handoff", "error"]
 
 
@@ -40,6 +41,15 @@ class Slots(DialogModel):
     aspect: Aspect | None
     service_name: Mention | None
     step_result: Literal["helped", "not_helped", "accepted", "declined"] | None
+    device_topic: Literal["apn", "tethering"] | None = None
+    payment_goal: Literal["topup", "calculate", "missing", "refund"] | None = None
+    package_exhausted: StrictBool | None = None
+    service_view: Literal["paid", "included", "all"] | None = None
+    charge_scope: Literal["subscription", "scheduled", "allowance_fee"] | None = None
+    cooldown_check: Literal["package_purchase", "sms_completed", "link_unavailable"] | None = None
+    whitelist_query: Literal["availability", "timeline"] | None = None
+    resource: Literal["rutube"] | None = None
+    call_place: Literal["home", "everywhere"] | None = None
 
 
 class TopicRequest(DialogModel):
@@ -76,6 +86,7 @@ class Focus(DialogModel):
     id: Ref
     topic: Topic
     slots: Slots
+    intent: Intent | None = None
 
 
 class Pending(DialogModel):
@@ -83,6 +94,7 @@ class Pending(DialogModel):
     kind: Literal[
         "symptom", "destination", "apn_result", "airplane_mode_result",
         "operator_confirmation", "service_choice", "topic", "other",
+        "cooldown", "payment_goal",
     ]
     question: str = Field(min_length=1, max_length=500)
 
@@ -115,12 +127,14 @@ class TurnContext(DialogModel):
     history: list[ContextMessage] = Field(default_factory=list, max_length=8)
     checks: list[Check] = Field(default_factory=list)
     fact_refs: list[Fact] = Field(default_factory=list)
+    related_focuses: list[Focus] = Field(default_factory=list, max_length=2)
 
 
 class TurnInput(DialogModel):
     text: str = Field(max_length=2000)
     context: TurnContext
     menu_topic: MenuTopic | None = None
+    action_id: ActionId | None = None
 
 
 class ArticleExcerpt(DialogModel):
