@@ -31,6 +31,9 @@ PendingKind = Literal[
     "symptom", "destination", "apn_result", "airplane_mode_result", "operator_confirmation",
     "service_choice", "service_catalog", "topic", "other", "sim_cooldown", "call_details", "payment_goal",
 ]
+SIM_SMS_CHECK_LABEL = "Проверка по ссылке из SMS"
+SIM_SMS_REPORTED = "Абонент сообщил, что прошёл проверку"
+SERVICE_LIST_FACT_PREFIXES = ("paid_subscription_", "tariff_included_", "catalog_service_")
 
 
 class DialogModel(BaseModel):
@@ -178,6 +181,7 @@ class AnswerInput(DialogModel):
     articles: list[ArticleExcerpt] = Field(default_factory=list, max_length=5)
     next_step: NextStep | None = None
     required_fact_ids: list[Ref] = Field(default_factory=list)
+    required_fact_groups: list[list[Ref]] = Field(default_factory=list)
     fallback_text: str = Field(min_length=1, max_length=1800)
     allow_handoff_summary: bool = False
 

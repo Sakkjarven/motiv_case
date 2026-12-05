@@ -10,10 +10,10 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 
 if __package__:
-    from .dialog_contracts import AnswerInput, ArticleExcerpt, CompletionPort, DraftAnswer, Fact, RenderedAnswer
+    from .dialog_contracts import SERVICE_LIST_FACT_PREFIXES, AnswerInput, ArticleExcerpt, CompletionPort, DraftAnswer, Fact, RenderedAnswer
     from .redaction import sanitize_replika
 else:
-    from dialog_contracts import AnswerInput, ArticleExcerpt, CompletionPort, DraftAnswer, Fact, RenderedAnswer
+    from dialog_contracts import SERVICE_LIST_FACT_PREFIXES, AnswerInput, ArticleExcerpt, CompletionPort, DraftAnswer, Fact, RenderedAnswer
     from redaction import sanitize_replika
 
 
@@ -29,6 +29,9 @@ SYSTEM_PROMPT = """Ты ассистент поддержки МОТИВ. Отв
 Суммы, даты, остатки, списания, подтверждённый диагноз и статус передавай маркерами {{id}}.
 Включи каждый маркер из required_fact_ids. Это проверенные факты, необходимые для ответа
 на текущий вопрос. Свяжи их с вопросом коротким выводом, а затем укажи следующий шаг.
+В каждой группе из required_fact_groups выбери хотя бы один подходящий факт. Выбор зависит
+от вопроса абонента. Если вопрос про самый дорогой вариант, сравни подтверждённые цены.
+Маркер позиции из списка услуг сам включает название и цену или статус. Не дописывай название перед маркером.
 Перед денежным маркером явно назови его смысл: «на счёте {{balance}}», «абонплата по тарифу —
 {{subscription_fee}}», «пополните баланс на {{minimum_topup}}». Не добавляй валюту и единицу
 после маркера: они уже содержатся в факте. Не пиши числа своими цифрами или словами, даже если
@@ -56,7 +59,7 @@ _MAX_DRAFT_CHARS = 16_000
 _MAX_FACTS = 16
 _MAX_CONTEXT_ITEMS = 8
 
-_REF_KEYS = {"id", "subject_ref", "article_id", "refers_to", "required_fact_ids"}
+_REF_KEYS = {"id", "subject_ref", "article_id", "refers_to", "required_fact_ids", "required_fact_groups"}
 _MARKER = re.compile(r"(?<![\w{])\{\{([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\}\}(?![\w}])")
 _FENCED_JSON = re.compile(r"\A\s*\x60{3}(?:json)?\s*(.*?)\s*\x60{3}\s*\Z", re.I | re.S)
 _URL = re.compile(
@@ -208,11 +211,15 @@ def _model_input(request: AnswerInput) -> tuple[str, dict[str, Fact], dict[str, 
         "fact_refs": context.fact_refs[-_MAX_CONTEXT_ITEMS:],
     })
     required = set(request.required_fact_ids)
-    prioritized = sorted(request.facts, key=lambda fact: fact.id not in required)
     facts = [] if boundary else [
-        fact for fact in prioritized[:_MAX_FACTS]
+        fact for fact in request.facts
         if _is_plain(fact.display_value) and not _STAFF_COPY.search(fact.display_value)
     ]
+    eligible = {fact.id for fact in facts}
+    anchors = {next((item for item in group if item in eligible), None) for group in request.required_fact_groups}
+    alternatives = {item for group in request.required_fact_groups for item in group}
+    facts.sort(key=lambda fact: (fact.id not in required, fact.id not in anchors, fact.id not in alternatives))
+    facts = facts[:_MAX_FACTS]
     articles = [] if boundary else [
         article for article in request.articles if not _STAFF_COPY.search(article.excerpt)
     ]
@@ -229,6 +236,7 @@ def _model_input(request: AnswerInput) -> tuple[str, dict[str, Fact], dict[str, 
         "understanding": request.understanding.model_dump(mode="json"),
         "facts": [fact.model_dump(mode="json", exclude={"as_of"}) for fact in facts],
         "required_fact_ids": [fact.id for fact in facts if fact.id in required],
+        "required_fact_groups": [[item for item in group if item in fact_by_id] for group in request.required_fact_groups],
         "articles": [article.model_dump(mode="json") for article in articles],
         "next_step": request.next_step.model_dump() if request.next_step and not boundary else None,
         "allow_handoff_summary": request.allow_handoff_summary and not boundary,
@@ -411,7 +419,15 @@ def _render(
             return None
         if fact.source == "kb" and not any(_in_article(fact, article, request, after) for article in articles):
             return None
-        parts.extend((text[end:marker.start()], fact.display_value))
+        value = fact.display_value
+        if fact.id.startswith(SERVICE_LIST_FACT_PREFIXES):
+            surrounding = _fold(f"{before} {after}")
+            if any(other.id.startswith(SERVICE_LIST_FACT_PREFIXES) and other.subject_ref != fact.subject_ref
+                   and _fold(other.label) not in _fold(fact.label) and _fold(other.label) in surrounding
+                   for other in facts.values()):
+                return None
+            value = f"{fact.label} — {value}"
+        parts.extend((text[end:marker.start()], value))
         end = marker.end()
 
     parts.append(text[end:])
@@ -428,7 +444,9 @@ async def compose_answer(
         user_content, facts, available_articles = _model_input(request)
         timeout = min(deadline - time.monotonic(), _MAX_SECONDS)
         required = set(request.required_fact_ids)
-        if not timeout > 0 or len(user_content) > _MAX_INPUT_CHARS or not required.issubset(facts):
+        groups = [set(group) for group in request.required_fact_groups]
+        if (not timeout > 0 or len(user_content) > _MAX_INPUT_CHARS or not required.issubset(facts)
+                or any(group.isdisjoint(facts) for group in groups)):
             return fallback
 
         async with asyncio.timeout(timeout):
@@ -442,7 +460,8 @@ async def compose_answer(
 
     if any(article_id not in available_articles for article_id in draft.article_ids):
         return fallback
-    if not required.issubset(_MARKER.findall(draft.text)):
+    used = set(_MARKER.findall(draft.text))
+    if not required.issubset(used) or any(group.isdisjoint(used) for group in groups):
         return fallback
     cited_articles = [available_articles[article_id] for article_id in draft.article_ids]
     text = _render(draft.text, request=request, facts=facts, articles=cited_articles, limit=1800)

@@ -9,7 +9,7 @@ from typing import Any
 
 if __package__:
     from .chat_scenarios import WHITELIST_URL, card, message, operator_button, reply, service_button
-    from .dialog_contracts import Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
+    from .dialog_contracts import SIM_SMS_CHECK_LABEL, SIM_SMS_REPORTED, Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
     from .domain.billing import (
         BILLING_MONTHS, BILLING_TZ, BillingFacts, ServiceOffer, billing_month, extract_billing,
         format_money, kopecks, remaining_volume,
@@ -19,7 +19,7 @@ if __package__:
     from .redaction import sanitize_replika
 else:
     from chat_scenarios import WHITELIST_URL, card, message, operator_button, reply, service_button
-    from dialog_contracts import Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
+    from dialog_contracts import SIM_SMS_CHECK_LABEL, SIM_SMS_REPORTED, Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
     from domain.billing import (
         BILLING_MONTHS, BILLING_TZ, BillingFacts, ServiceOffer, billing_month, extract_billing,
         format_money, kopecks, remaining_volume,
@@ -418,7 +418,7 @@ def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, f
     rows = _rows(result.facts)
     _internet_output(result, now, diagnosis, slow=slow)
     if request.slots.cooldown_check == "sms_completed":
-        _check(result, "Результат проверки из SMS", "Абонент сообщил, что прошёл проверку", source="user_report")
+        _check(result, SIM_SMS_CHECK_LABEL, SIM_SMS_REPORTED, source="user_report")
     if diagnosis.cause == InternetCause.SIM_COOLDOWN:
         if request.slots.cooldown_check == "sms_link_unavailable":
             _operator(result, "Если ссылка из SMS МОТИВ не открывается, передать результаты проверки оператору?")

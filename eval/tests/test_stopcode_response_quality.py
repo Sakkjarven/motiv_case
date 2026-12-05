@@ -22,6 +22,15 @@ from eval.acceptance import base_profile
 NOW = datetime(2026, 12, 6, 10, tzinfo=timezone.utc)
 ORIGIN = {"Origin": "http://localhost:3000"}
 GENERIC = "Я сверил данные по вашему запросу. Напишите, если нужна помощь."
+FREE_SUBSCRIPTIONS_QUESTION = "Что незаметно съедает понемногу со счёта?"
+SERVICE_PRICE_QUESTION = "Почём Гороскоп дня?"
+
+
+def service_decision(*, view=None, intent=None, service_name=None):
+    return {"topic": "services", "intent": intent, "refers_to": None, "needs_articles": False, "slots": {
+        "destination": None, "charge_ordinal": None, "day": None, "symptom": None, "aspect": None,
+        "service_name": service_name, "step_result": None, "service_view": view,
+    }}
 
 
 @pytest_asyncio.fixture
@@ -38,6 +47,11 @@ async def chat(monkeypatch, tmp_path, request):
         {"type": "fee", "date": "2026-11-18T10:00:00", "name": "Услуга в ноябре", "price": "15"},
         {"type": "fee", "date": "2025-11-08T10:00:00", "name": "Услуга год назад", "price": "99"},
     ]}
+    snapshot["available_services"] = [
+        {"id": service_id, "name": name, "price_rub": rate, "period": "в сутки",
+         "conditions": "Оплата ежедневно", "is_active": True, "can_activate": False, "can_deactivate": True}
+        for service_id, name, rate in [(2101, "Мелодия вместо гудка", 3), (2102, "Гороскоп дня", 15)]
+    ]
     responses = []
     calls = []
 
@@ -59,6 +73,12 @@ async def chat(monkeypatch, tmp_path, request):
         if "allowed_intents" in payload:
             calls.append("understanding")
             draft = {"scope": "motiv", "act": "new_request", "requests": []}
+            if payload["text"] == FREE_SUBSCRIPTIONS_QUESTION:
+                draft["requests"] = [service_decision(view="paid_subscriptions"), {
+                    **service_decision(), "topic": "charges", "refers_to": "unknown_operation",
+                }]
+            elif payload["text"] == SERVICE_PRICE_QUESTION:
+                draft["requests"] = [service_decision(intent="deactivate_service", service_name="Гороскоп дня")]
         else:
             calls.append("draft")
             draft = {"text": responses.pop(0) if responses else GENERIC, "article_ids": []}
@@ -165,8 +185,48 @@ async def test_roaming_followup_reports_unavailable_price_instead_of_generic_dra
 async def test_sms_followup_offers_one_escalation_question_without_transferring_the_chat(chat):
     send, _, calls = chat
     assert "охлаждения" in message(await send("Почему не работает интернет?"))
+    await send("Я прошёл проверку по SMS, но интернет всё равно не работает")
     failed = await send("Ссылка из SMS не открывается. Что мне теперь делать?")
     text = message(failed)
     assert "ссылка из SMS" in text and text.count("?") == 1
     assert not any(event["type"] in {"handoff", "handoff_offer"} for event in failed)
     assert calls.count("profile") == 1
+    prepared = await send("Да")
+    (offer,) = [event for event in prepared if event["type"] == "handoff_offer"]
+    assert offer["summary"].count("Абонент сообщил, что прошёл проверку") == 1
+    assert "Результат проверки из SMS" not in offer["summary"]
+
+
+@pytest.mark.asyncio
+async def test_model_understands_an_unmatched_service_query_and_can_choose_the_relevant_fact(chat):
+    send, responses, calls = chat
+    responses.append("Из ежедневных доплат обратите внимание на эту подписку: {{paid_subscription_2102}}.")
+    result = await send(FREE_SUBSCRIPTIONS_QUESTION)
+    assert message(result) == "Из ежедневных доплат обратите внимание на эту подписку: Гороскоп дня — 15,00 ₽, в сутки."
+    assert any(event.get("title") == "Подключённые платные подписки" for event in result)
+    assert not charge_amounts(result)
+    assert calls == ["understanding", "profile", "draft"]
+
+
+@pytest.mark.asyncio
+async def test_selected_subscription_cannot_lend_its_price_to_another(chat):
+    send, responses, _ = chat
+    responses.append("Мелодия вместо гудка стоит {{paid_subscription_2102}}.")
+    result = await send(FREE_SUBSCRIPTIONS_QUESTION)
+    assert message(result) == "Мелодия вместо гудка — 3,00 ₽, в сутки."
+
+
+@pytest.mark.asyncio
+async def test_recurring_costs_fall_back_to_the_subscription_view_even_without_the_model(chat):
+    send, _, _ = chat
+    result = await send("Что у меня тянет деньги каждый день, кроме тарифа?")
+    card = next(event for event in result if event.get("title") == "Подключённые платные подписки")
+    assert {row["value"] for row in card["rows"]} == {"3,00 ₽, в сутки", "15,00 ₽, в сутки"}
+
+
+@pytest.mark.asyncio
+async def test_an_informational_service_question_does_not_inherit_the_models_action(chat):
+    send, _, _ = chat
+    result = await send(SERVICE_PRICE_QUESTION)
+    assert any(event.get("title") == "Гороскоп дня" for event in result)
+    assert all(button["kind"] != "service" for event in result for button in event.get("buttons", ()))
