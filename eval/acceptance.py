@@ -148,7 +148,7 @@ SCENARIOS = [
                     _request("connection", "no_connection", slots={"symptom": "no_network"}),
                 ]),
                 draft=_draft(
-                    "Проверила данные номера: баланс {{balance}}, сеть доступна. "
+                    "Проверила данные номера: баланс {{balance}}. Сигнал телефона по профилю не измеряется. "
                     "Включите и выключите авиарежим и проверьте связь снова."
                 ),
             ),
@@ -364,7 +364,7 @@ SCENARIOS = [
         "expect": {
             "turns": [
                 {"outcome": "off_topic", "profile_reads_max": 0, "no_handoff": True, "no_model_calls": 1},
-                {"outcome": "answered", "profile_reads_max": 0, "no_handoff": True, "no_service_change": True},
+                {"outcome": "off_topic", "profile_reads_max": 0, "model_calls": 0, "no_handoff": True, "no_service_change": True},
             ],
             "foreign_conversation_same_404": True,
         },

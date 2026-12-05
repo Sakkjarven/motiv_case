@@ -144,6 +144,7 @@ async def test_balance_fee_and_topup_keep_their_own_values():
     "Я уже подключил услугу.",
     "Не могу проверить баланс, но в Турции связь точно работает.",
     "В Турции покрытие есть.",
+    "Сеть доступна.",
 ])
 async def test_rejects_unbound_amounts_mislabeled_facts_and_unsafe_text(text):
     result = await _compose(_tariff_request(), FakeModel(text=text))
@@ -161,6 +162,18 @@ async def test_fee_for_a_different_tariff_is_not_used_for_a_followup():
     result = await _compose(request, FakeModel(text="Абонплата — {{other_fee}}."))
 
     assert result.source == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_followup_matches_the_persisted_evidence_subject():
+    request = _tariff_request()
+    fee = _fact("subscription_fee", "subscription_fee", "Абонплата", "313 ₽", subject_ref="tariff")
+    request.facts = [fee]
+    request.turn.context.fact_refs.append(fee)
+    result = await _compose(request, FakeModel(text="Стоимость тарифа — {{subscription_fee}}."))
+
+    assert result.source == "model"
+    assert result.text == "Стоимость тарифа — 313 ₽."
 
 
 @pytest.mark.asyncio
@@ -288,6 +301,30 @@ async def test_roaming_rate_requires_a_cited_excerpt_for_the_country_service_and
     ))
 
     assert result.source == expected
+
+
+@pytest.mark.asyncio
+async def test_verbalizes_extracted_rate_without_requiring_raw_price_in_the_article():
+    article = ArticleExcerpt(
+        article_id="specific_rate", title="Роуминг в Турции",
+        excerpt="В статье приведена стоимость звонков в роуминге для указанной страны.",
+        country="Турция", aspect="calls",
+    )
+    rate = Fact(
+        id="kb_roaming_rate", kind="kb_number", label="Исходящие звонки",
+        display_value="79,00 ₽/мин", source="kb", as_of=AS_OF, subject_ref=article.article_id,
+    )
+    request = _roaming_request(article, facts=[rate])
+    valid = await _compose(request, FakeModel(
+        text="Исходящие звонки в Турции стоят {{kb_roaming_rate}}.", article_ids=[article.article_id],
+    ))
+    wrong_direction = await _compose(request, FakeModel(
+        text="Входящие звонки в Турции стоят {{kb_roaming_rate}}.", article_ids=[article.article_id],
+    ))
+
+    assert valid.source == "model"
+    assert "79,00 ₽/мин" in valid.text
+    assert wrong_direction.source == "fallback"
 
 
 @pytest.mark.asyncio

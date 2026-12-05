@@ -470,7 +470,7 @@ async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float)
                  {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                 timeout=timeout, temperature=0, max_tokens=850,
             )
-    except (TimeoutError, ModelError):
+    except (OSError, RuntimeError):
         return _inherit(turn, local)
     try:
         proposed = _validate_model(completion.text, turn)
@@ -760,7 +760,13 @@ async def run_turn(
     deadline = time.monotonic() + 10.0
     understood = await understand(turn, model=ports.model, deadline=deadline)
     handoff = _authorized_operator(turn, trusted_context=trusted_context) and understood.scope == "motiv"
-    for_evidence = [item for item in understood.requests if not item.slots.step_result]
+    for_evidence = [
+        item for item in understood.requests
+        if not item.slots.step_result and not (
+            item.topic in {"connection", "calls"} and item.intent == Intent.NO_CONNECTION
+            and item.slots.symptom is None
+        )
+    ]
     evidence = EvidenceBundle()
     if for_evidence or handoff and not authenticated_session:
         async with open_reads() as stand:
@@ -788,7 +794,10 @@ async def run_turn(
         return DialogResult(events, context, "handoff")
     if understood.scope == "off_topic":
         outcome = "off_topic"
-    elif step and step.detail.kind in {"ask", "offer_operator"}:
+    elif step and (
+        step.detail.kind in {"ask", "offer_operator"}
+        or step.pending_kind in {"apn_result", "airplane_mode_result"}
+    ):
         outcome = "needs_input"
     else:
         outcome = "answered"

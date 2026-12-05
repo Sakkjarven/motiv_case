@@ -107,7 +107,7 @@ _ASSERTION = re.compile(
     r"|подключу|отключу|передам|оплачу|верну)\b"
     r"|(?:связь|сеть|покрыти\w*|роуминг|звонки|интернет)\b[^.!?;\n]{0,40}"
     r"\b(?:гарантирован\w*|точно\s+(?:буд\w*\s+)?(?:доступ\w*|работ\w*)"
-    r"|буд\w*\s+(?:доступ\w*|работ\w*)|(?:уже\s+)?работа(?:ет|ют)|есть\s+везде)"
+    r"|буд\w*\s+(?:доступ\w*|работ\w*)|(?:уже\s+)?работа(?:ет|ют)|доступн[аоы]|есть\s+везде)"
     r"|покрыти\w*\s+(?:есть|отсутствует)"
     r"|(?:можно|сможете)\s+(?:звонить|принимать\s+звонки)\b"
     r"|бесплатн\w*|безлимитн\w*|без\s+(?:доплат\w*|ограничени\w*)"
@@ -267,6 +267,11 @@ def _matches_fact_label(fact: Fact, before: str, after: str) -> bool:
             or (_PAST_DATE.search(description) and _NEXT_DATE.search(fact.label))
         )
     if fact.kind == "kb_number":
+        direction = r"\b(входящ|исходящ)\w*"
+        mentioned = set(re.findall(direction, before, re.I))
+        supported = set(re.findall(direction, fact.label, re.I))
+        if {word.casefold() for word in mentioned} - {word.casefold() for word in supported}:
+            return False
         return not (_VALUE_MODIFIER.search(before) or _POST_MARKER_UNIT.match(after)) and (
             not _PRICE_CUE.search(before) or bool(_CURRENCY.search(fact.display_value))
         )
@@ -292,9 +297,16 @@ def _matches_subject(fact: Fact, request: AnswerInput) -> bool:
     context = request.turn.context
     references = {old.id: old.subject_ref for old in context.fact_refs if old.subject_ref}
     if context.focus and context.focus.topic == topic:
-        references[context.focus.id] = context.focus.id
+        # Focus IDs identify the dialog object; evidence subject IDs identify
+        # the tariff, operation or service previously shown for that object.
+        prior = {
+            old.subject_ref for old in context.fact_refs
+            if old.subject_ref and _SUBJECT_TOPICS.get(old.kind) == topic
+        }
+        subject = next(iter(prior)) if len(prior) == 1 else context.focus.id
+        references[context.focus.id] = subject
         if context.pending:
-            references[context.pending.id] = context.focus.id
+            references[context.pending.id] = subject
 
     expected_subjects = {
         references[item.refers_to] for item in request.understanding.requests
@@ -306,10 +318,16 @@ def _matches_subject(fact: Fact, request: AnswerInput) -> bool:
 
 def _in_article(fact: Fact, article: ArticleExcerpt, request: AnswerInput, after: str) -> bool:
     basis = _RATE_BASIS.match(after)
-    value = _fold(f"{fact.display_value} {basis[1]}" if basis else fact.display_value)
-    excerpt = _fold(_clean_for_model(article.excerpt))
-    if not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", excerpt):
-        return False
+    if fact.kind == "kb_number" and fact.subject_ref:
+        # The evidence port extracts and formats rates separately from the KB
+        # excerpt. Only the exact cited source authorizes that prepared rate.
+        if fact.subject_ref != article.article_id or basis:
+            return False
+    else:
+        value = _fold(f"{fact.display_value} {basis[1]}" if basis else fact.display_value)
+        excerpt = _fold(_clean_for_model(article.excerpt))
+        if not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", excerpt):
+            return False
 
     focus = request.turn.context.focus
     roaming = [item for item in request.understanding.requests if item.topic == "roaming"]

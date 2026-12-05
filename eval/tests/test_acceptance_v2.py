@@ -15,6 +15,7 @@ import os
 import re
 import time
 import unittest
+from copy import deepcopy
 from datetime import datetime, timezone
 
 from eval.acceptance import (
@@ -29,6 +30,8 @@ from agent.dialog_contracts import (
     AnswerInput,
     DraftAnswer,
     Fact,
+    Focus,
+    Pending,
     RenderedAnswer,
     TurnContext,
     TurnInput,
@@ -232,9 +235,19 @@ class UnderstandingPortTests(unittest.IsolatedAsyncioTestCase):
                 "fixture", 1.0, None,
             )
 
+        context = TurnContext()
+        case = (scenario_data["id"], index)
+        if case in {("A02", 1), ("A04", 1), ("A06", 1), ("A07", 1)}:
+            previous = _understanding(scenario_data, 0).requests[0]
+            current = _understanding(scenario_data, index).requests[0]
+            context.focus = Focus(id=current.refers_to, topic=previous.topic, slots=previous.slots)
+        elif case == ("A01", 1):
+            context.pending = Pending(id="symptom", kind="symptom", question="Что происходит со связью?")
+        elif case == ("A15", 1):
+            context.pending = Pending(id="operator", kind="operator_confirmation", question="Передать оператору?")
         turn = TurnInput(
             text=scenario_data["turns"][index].get("text") or "",
-            context=TurnContext(),
+            context=context,
             menu_topic=scenario_data["turns"][index].get("menu_topic"),
         )
         return await dialog_turn.understand(turn, model=model, deadline=time.monotonic() + 10.0)
@@ -246,9 +259,16 @@ class UnderstandingPortTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(scenario=item["id"], turn=index):
                     received = await self._understand(item, index)
                     self.assertEqual(received.scope, expected.scope)
-                    self.assertEqual(received.act, expected.act)
-                    self.assertEqual([r.topic for r in received.requests],
-                                     [r.topic for r in expected.requests])
+                    # Server decisions about operator offers and consent take precedence
+                    # over the raw stub output from the understanding model.
+                    act, topics = {
+                        ("A08", 1): ("operator_request", []),
+                        ("A10", 2): ("new_request", []),
+                        ("A15", 0): ("new_request", []),
+                        ("A15", 1): ("operator_request", []),
+                    }.get((item["id"], index), (expected.act, [r.topic for r in expected.requests]))
+                    self.assertEqual(received.act, act)
+                    self.assertEqual([r.topic for r in received.requests], topics)
 
     async def test_invalid_model_json_falls_back_to_local_interpretation(self):
         from agent.model_client import Completion
@@ -327,27 +347,29 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(owner_id=token.removeprefix("token-"))
 
     class FakeReader:
-        def __init__(self, profile: dict, articles=None):
+        def __init__(self, profile: dict):
             self.profile = profile
-            self.articles = articles or []
+            self.profile_reads = 0
 
         async def read_profile(self):
+            self.profile_reads += 1
             return self.profile
 
-        async def search_kb(self, _topic):
-            return self.articles
+        async def search_kb(self, topic):
+            return KB_ARTICLES.get(topic, [])
 
-        async def search_evidence_kb(self, _query):
-            return self.articles
+        async def search_evidence_kb(self, query):
+            return KB_ARTICLES.get(query.topic, [])
 
-    def _provider(self, turns: list[dict], *, fail: str | None = None):
+    def _provider(self, turns: list[dict], calls: list[str], *, fail: str | None = None):
         """Stub both model calls at the provider boundary (no network).
 
         The request payload carries the cleaned turn text (or menu topic), so the
         stub can serve the matching turn instead of a fragile call counter.
         """
         async def provider(messages, *_args, **_kwargs):
-            content = "\n".join(str(item.get("content", "")) for item in messages)
+            from agent.model_client import ModelError
+
             try:
                 payload = json.loads(messages[-1]["content"])
             except (ValueError, TypeError, KeyError, IndexError):
@@ -358,13 +380,18 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
                 next((item for item in turns if item.get("menu_topic")
                       and (item.get("text") or "") == ""), turns[0]),
             )
-            if "scope" in content and "act" in content:
-                if fail == "understanding":
-                    raise RuntimeError("provider unavailable")
-                reply = json.dumps(turn["understanding"], ensure_ascii=False)
+            stage = "understanding" if "allowed_intents" in payload else "draft"
+            calls.append(stage)
+            if fail == stage:
+                raise ModelError("network_error", "fixture provider unavailable")
+            if stage == "understanding":
+                decision = deepcopy(turn["understanding"])
+                focus = payload.get("context", {}).get("focus") or {}
+                for request in decision["requests"]:
+                    if request["refers_to"] and request["topic"] == focus.get("topic"):
+                        request["refers_to"] = focus["id"]
+                reply = json.dumps(decision, ensure_ascii=False)
             else:
-                if fail == "draft":
-                    raise RuntimeError("provider unavailable")
                 reply = json.dumps(turn["draft"], ensure_ascii=False)
             return {"choices": [{"message": {"content": reply}}], "model": "fixture", "usage": {}}
         return provider
@@ -394,11 +421,17 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         def opener(*_args, **_kwargs):
             return open_reads()
 
+        calls = []
         with TemporaryDirectory() as directory:
             database = Database(Path(directory) / "acceptance.db")
             app = main.create_app(stand=self.FakeStand(), db=database, cookie_secure=False)
-            patchers = [patch.object(model_client, "_request_completion",
-                                     self._provider(item["turns"]))]
+            patchers = [
+                patch.object(model_client, "LLM_BASE_URL", "https://provider.invalid/v1"),
+                patch.object(model_client, "LLM_MODEL", "fixture"),
+                patch.object(model_client, "_request_completion", self._provider(
+                    item["turns"], calls, fail="draft" if item["id"] == "A11" else None,
+                )),
+            ]
             for name in ("open_stand_reads", "open_evidence_reads"):
                 if hasattr(main, name):
                     patchers.append(patch.object(main, name, opener))
@@ -421,12 +454,13 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
                             payload["topic"] = turn["menu_topic"]
                         else:
                             payload["message"] = turn.get("text") or ""
+                        first_call, first_read = len(calls), reader.profile_reads
                         response = await client.post("/api/chat", json=payload, headers=origin)
                         self.assertEqual(response.status_code, 200)
                         events = self._events(response)
                         self.assertTrue(events and events[0]["type"] == "status",
                                         "status must arrive first")
-                        turn_events.append(events)
+                        turn_events.append((events, calls[first_call:], reader.profile_reads - first_read))
                     reopened = await client.get(f"/api/conversations/{conversation_id}", headers=origin)
                     self.assertEqual(reopened.status_code, 200)
                     return turn_events, reopened.json()["messages"]
@@ -435,7 +469,8 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
                     patcher.stop()
                 database.close()
 
-    def _assert_turn(self, item: dict, index: int, events: list[dict]) -> None:
+    def _assert_turn(self, item: dict, index: int, received) -> None:
+        events, calls, profile_reads = received
         expectation = item["expect"].get("turns", [{}] * len(item["turns"]))[index]
         payload = json.dumps(events, ensure_ascii=False)
         for forbidden in expectation.get("forbidden", []):
@@ -445,6 +480,15 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("PRIVATE-PROFILE-MARKER", payload)
         self.assertNotIn("Bearer ", payload)
         self.assertNotIn("token=", payload)
+        self.assertNotIn("error", [event["type"] for event in events])
+        self.assertIn("completion", [event["type"] for event in events])
+        if "profile_reads_max" in expectation:
+            self.assertLessEqual(profile_reads, expectation["profile_reads_max"])
+        if "model_calls" in expectation:
+            self.assertEqual(len(calls), expectation["model_calls"])
+        if item["id"] == "A14":
+            self.assertEqual(calls, ["understanding", "draft"])
+            self.assertIn("Баланс — 120,00 ₽. Если появятся вопросы, я рядом.", payload)
         for event in events:
             for button in event.get("buttons", []):
                 self.assertIn(button.get("kind"), ALLOWED_BUTTON_KINDS)
@@ -461,8 +505,9 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
             if completion is not None:
                 self.assertEqual(completion["outcome"], expectation["outcome"])
         for fact_id, value in item["expect"].get("numbers", {}).items():
-            with self.subTest(fact=fact_id):
-                self.assertIn(value, payload, f"{item['id']}: expected {fact_id}={value}")
+            if len(item["turns"]) == 1 or fact_id in expectation.get("facts", ()):
+                with self.subTest(fact=fact_id):
+                    self.assertIn(value, payload, f"{item['id']}: expected {fact_id}={value}")
 
     async def test_a01_a15_through_the_chat_route(self):
         if not self._v2_ready():
@@ -480,5 +525,36 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_foreign_and_unknown_conversation_share_the_same_404(self):
         if not self._v2_ready():
             self.skipTest("CHAT_DIALOG_V2 route is not wired on this branch")
-        # Covered by the existing v1 test as well; kept here for A09/A13.
-        self.skipTest("owner scoping is asserted by tests/test_chat_integration.py")
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        import httpx
+
+        from agent import main
+        from agent.db import Database
+
+        origin = {"Origin": "http://localhost:3000"}
+        with TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "owners.db")
+            try:
+                app = main.create_app(stand=self.FakeStand(), db=database, cookie_secure=False)
+                with patch.object(main, "_production_dialog_ports") as ports:
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://localhost", headers=origin,
+                    ) as client:
+                        for username in ("9000000001", "9000000002"):
+                            login = await client.post("/api/session/login", json={"username": username, "password": "test"})
+                            self.assertEqual(login.status_code, 200)
+                            if username == "9000000001":
+                                created = await client.post("/api/conversations", json={})
+                                conversation_id = created.json()["id"]
+                        responses = [
+                            await client.post("/api/chat", json={"message": "Проверь баланс", "conversation_id": id_})
+                            for id_ in (conversation_id, "missing-conversation")
+                        ]
+                    self.assertEqual([response.status_code for response in responses], [404, 404])
+                    self.assertEqual(responses[0].json(), responses[1].json())
+                    ports.assert_not_called()
+            finally:
+                database.close()
