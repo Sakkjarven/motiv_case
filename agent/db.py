@@ -14,6 +14,11 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import TypeVar
 
+if __package__:
+    from .conversation_titles import migrate_default_titles
+else:
+    from conversation_titles import migrate_default_titles
+
 _Result = TypeVar("_Result")
 
 _SCHEMA = """
@@ -92,7 +97,11 @@ class Database:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(_SCHEMA)
-            conn.commit()
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    migrate_default_titles(conn)
+                    conn.execute("PRAGMA user_version = 1")
             self._conn = conn
         return self._conn
 

@@ -23,19 +23,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 if __package__:
     from .contracts import ConversationDetail, ConversationMessage, ConversationSummary
+    from .conversation_titles import DEFAULT_TITLE, TITLE_LIMIT, assign_title
     from .db import Database
     from .dialog_contracts import ContextMessage, SaveTurn, TurnContext
     from .redaction import sanitize_context_text, sanitize_replika
     from .session_routes import check_csrf, require_session
 else:
     from contracts import ConversationDetail, ConversationMessage, ConversationSummary
+    from conversation_titles import DEFAULT_TITLE, TITLE_LIMIT, assign_title
     from db import Database
     from dialog_contracts import ContextMessage, SaveTurn, TurnContext
     from redaction import sanitize_context_text, sanitize_replika
     from session_routes import check_csrf, require_session
 
 GREETING = "Здравствуйте! Что случилось?"
-DEFAULT_TITLE = "Новый чат"
 TOPIC_TITLES = {
     "internet": "Интернет",
     "calls": "Звонки",
@@ -238,6 +239,7 @@ class SqliteConversationRepository:
                 (command.conversation_id, context.revision, payload, now),
             )
             conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, command.conversation_id))
+            assign_title(conn, command.owner_id, command.conversation_id)
             return True
 
         try:
@@ -248,7 +250,7 @@ class SqliteConversationRepository:
 
     async def create(self, owner_id: str, title: str | None = None) -> ConversationDetail:
         conversation_id = secrets.token_hex(8)
-        title = sanitize_replika(title or "") or DEFAULT_TITLE
+        title = sanitize_replika(title or "")
         now = time.time()
 
         def create_with_greeting(conn):
@@ -266,7 +268,7 @@ class SqliteConversationRepository:
         await self.db.transaction(create_with_greeting)
         return ConversationDetail(
             id=conversation_id,
-            title=title,
+            title=title or DEFAULT_TITLE,
             updated_at=_isoformat(now),
             messages=[ConversationMessage(role="assistant", content=GREETING)],
         )
@@ -280,7 +282,7 @@ class SqliteConversationRepository:
         return [
             ConversationSummary(
                 id=r["id"],
-                title=r["title"],
+                title=r["title"] or DEFAULT_TITLE,
                 updated_at=_isoformat(r["updated_at"]),
             )
             for r in rows
@@ -302,7 +304,7 @@ class SqliteConversationRepository:
         )
         return ConversationDetail(
             id=row["id"],
-            title=row["title"],
+            title=row["title"] or DEFAULT_TITLE,
             updated_at=_isoformat(row["updated_at"]),
             messages=[ConversationMessage(
                 role=m["role"], content=m["content"], response_id=m["response_id"],
@@ -357,6 +359,7 @@ class SqliteConversationRepository:
                     (response_id, conversation_id, next_seq + len(clean) - 1, outcome, now),
                 )
             _invalidate_legacy_state(conn, conversation_id, now)
+            assign_title(conn, owner_id, conversation_id)
             return True
 
         return await self.db.transaction(write)
@@ -393,7 +396,7 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 
 class RenameIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    title: str = Field(min_length=1, max_length=70)
+    title: str = Field(min_length=1, max_length=TITLE_LIMIT)
 
 
 def _repo(request: Request) -> SqliteConversationRepository:
