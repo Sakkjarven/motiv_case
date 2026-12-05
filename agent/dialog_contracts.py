@@ -84,7 +84,7 @@ class Understanding(DialogModel):
         "social", "new_request", "clarify_answer", "correction",
         "followup", "operator_request", "off_topic",
     ]
-    requests: list[TopicRequest] = Field(max_length=3)
+    requests: list[TopicRequest] = Field(default_factory=list, max_length=3)
     # Модель недоступна, ответ собран только локальными правилами.
     degraded: bool = False
 

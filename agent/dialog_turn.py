@@ -138,7 +138,10 @@ PLACE_FORMS = {
     "армения": "Армения", "оаэ": "ОАЭ", "абхазию": "Абхазия", "абхазии": "Абхазия", "абхазия": "Абхазия",
 }
 PLACES = re.compile(r"\b(?:" + "|".join(PLACE_FORMS) + r")\b")
-EXPLICIT_OFF_TOPIC = re.compile(r"\b(?:анекдот\w*|стихотворени\w*|прогноз погоды|какая погода)\b")
+EXPLICIT_OFF_TOPIC = re.compile(
+    r"\b(?:анекдот\w*|стихотворени\w*|прогноз погоды|какая погода|"
+    r"гитлер\w*|сталин\w*|наполеон\w*)\b"
+)
 OTHER_SUBJECT = re.compile(
     r"\b(?:баланс|счет)\s+(?:в\s+банк\w*|(?:банковск\w*\s+)?карт\w*)"
     r"|\bтариф\w*\s+(?:на\s+)?такси\b|\bоператор\w*\s+банк\w*"
@@ -565,6 +568,22 @@ def _local_understanding(turn: TurnInput) -> Understanding:
             item = TopicRequest(topic=selected.topic, intent=intent, refers_to=selected.id,
                                 slots=selected.slots, needs_articles=intent in {Intent.DEVICE_SETTINGS, Intent.ROAMING})
             return Understanding(scope="motiv", act="clarify_answer", requests=[item])
+    if step == "topic" and not turn.context.related:
+        # После общего CLARIFY фокус не создаётся: короткий выбор темы
+        # («связь», «звонки», «списания») разбираем статически, без петли.
+        choice = re.sub(r"^(?:а|и|ну)\s+", "", short)
+        static_topics = {
+            "интернет": "internet", "инет": "internet", "связь": "connection",
+            "звонки": "calls", "звонок": "calls", "тариф": "tariff",
+            "баланс": "balance", "списания": "charges", "списание": "charges",
+        }
+        topic = static_topics.get(choice)
+        if topic:
+            intent = TOPIC_INTENT.get(topic)
+            return Understanding(scope="motiv", act="clarify_answer", requests=[
+                TopicRequest(topic=topic, intent=intent, refers_to=None, slots=_slots(),
+                             needs_articles=intent in {Intent.DEVICE_SETTINGS, Intent.ROAMING}),
+            ])
     if focus and focus.topic in {"calls", "connection"} and not requests and CALL_DETAILS.search(text):
         item = _request(Intent.NO_CONNECTION, text, refers_to=focus.id)
         item.topic = focus.topic
@@ -678,7 +697,16 @@ def _mentioned(value: str, sources: list[str], *, place: bool) -> bool:
 def _validate_model(text: str, turn: TurnInput) -> Understanding:
     if len(text) > 5000:
         raise ValueError("oversized dialog interpretation")
-    result = Understanding.model_validate(json.loads(text, object_pairs_hook=_unique_keys))
+    raw = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.S)
+    data = json.loads(fenced[1] if fenced else raw, object_pairs_hook=_unique_keys)
+    if isinstance(data, dict) and data.get("scope") == "unclear":
+        # The legacy prompt used to ask for "unclear"; accept it as an empty request.
+        data = {"scope": "motiv", "act": "new_request",
+                "requests": data.get("requests") if isinstance(data.get("requests"), list) else []}
+    if isinstance(data, dict):
+        data.setdefault("requests", [])
+    result = Understanding.model_validate(data)
     context = turn.context
     pending = context.pending
     focuses = [focus for focus in (context.focus, *context.related) if focus]
