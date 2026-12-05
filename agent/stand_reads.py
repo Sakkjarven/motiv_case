@@ -1,6 +1,7 @@
 """Read-only contract for the two Swagger endpoints owned by the chat agent."""
 from contextlib import asynccontextmanager
 from enum import StrEnum
+import os
 import re
 from urllib.parse import urlsplit
 
@@ -182,14 +183,17 @@ class StandReads:
 
 
 @asynccontextmanager
-async def open_stand_reads(base_url: str, bearer: str):
+async def open_stand_reads(base_url: str, bearer: str, *, verify: bool | str | None = None):
     if not is_bearer(bearer):
         raise StandProtocolError("invalid subscriber authorization")
+    if verify is None:
+        verify = os.getenv("STAND_VERIFY", "").strip() or True
     async with httpx.AsyncClient(
         base_url=_validate_base_url(base_url),
         headers={"Authorization": bearer},
         timeout=5.0,
         follow_redirects=False,
         trust_env=False,
+        verify=verify,
     ) as client:
         yield StandReads(client)

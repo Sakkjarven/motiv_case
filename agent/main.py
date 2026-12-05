@@ -54,6 +54,11 @@ else:
 
 
 STAND_URL = os.getenv("STAND_URL") or "http://localhost:8080"
+
+
+def _stand_verify() -> bool | str:
+    """STAND_VERIFY: пусто — системные CA, иначе путь к CA-бандлу или false."""
+    return os.getenv("STAND_VERIFY", "").strip() or True
 ORIGINS = tuple(item.strip() for item in os.getenv(
     "APP_ORIGINS",
     os.getenv("AGENT_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
@@ -661,12 +666,12 @@ def create_app(
     )
     app.add_exception_handler(RequestValidationError, invalid_chat_input)
     db = db or Database(os.getenv("DATABASE_PATH", "agent.db"))
-    stand_verify = os.getenv("STAND_VERIFY", "").strip()
+    stand_verify = _stand_verify()
     stand = stand or StandClient(
         base_url=_validate_base_url(STAND_URL),
         client_id=os.getenv("CLIENT_ID", ""),
         client_secret=os.getenv("CLIENT_SECRET", ""),
-        verify=stand_verify or True,
+        verify=stand_verify,
     )
     app.state.db = db
     app.state.handoff_tasks = set()

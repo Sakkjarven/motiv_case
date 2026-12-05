@@ -1,5 +1,6 @@
 import { chatPreview, previewEvents } from './chatPreview';
 import { AGENT_URL, StandError, getToken, refreshSession } from './stand';
+import { chatRequestBody } from './dialogContract';
 
 export async function* runAgent(ctx) {
   if (chatPreview) {
@@ -25,7 +26,7 @@ export async function proactiveHint({ signal } = {}) {
   return null;
 }
 
-async function* remoteAgent({ message, topic, conversationId, signal }) {
+async function* remoteAgent({ message, topic, conversationId, requestId, actionId, signal }) {
   const request = () => fetch(AGENT_URL, {
     method: 'POST',
     credentials: 'include',
@@ -34,10 +35,9 @@ async function* remoteAgent({ message, topic, conversationId, signal }) {
       Accept: 'text/event-stream, application/json',
       ...(!conversationId && getToken() ? { Authorization: 'Bearer ' + getToken() } : {}),
     },
-    body: JSON.stringify({
-      ...(topic ? { topic } : { message }),
-      ...(conversationId ? { conversation_id: conversationId } : {}),
-    }),
+    body: JSON.stringify(chatRequestBody({
+      message, topic, conversationId, requestId, actionId,
+    })),
     signal,
   });
 

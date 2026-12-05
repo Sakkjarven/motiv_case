@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
 import {
   handoff, safeChatUrl, paymentUrl, listConversations, createConversation, getConversation,
-  renameConversation, deleteConversation, getProfile,
+  renameConversation, deleteConversation, getProfile, confirmHandoff,
 } from '../stand';
 import { IconBack, IconSend } from '../icons';
 import Hourglass from '../components/Hourglass';
@@ -19,8 +19,12 @@ import {
   chatSections, questionCommands, questionMenus, questionPrompts, greeting as GREETING,
 } from '../chatMenu';
 import {
-  parseSavedAnswer, stripCardRows, stripCardSentences, knownButtons, hasSecret,
+  stripCardRows, stripCardSentences, knownButtons, hasSecret,
 } from '../chatText';
+import {
+  ACTION_IDS, HANDOFF_BUTTONS, actionIdForLabel, completionMatches, findSavedTurn,
+  isHandoffPrompt, messagesFromSaved, newRequestId, proposalFromOffer, proposalText,
+} from '../dialogContract';
 
 const now = () => new Date().toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 let seq = 0;
@@ -55,6 +59,20 @@ function listEntry(chat) {
       dateStyle: 'short', timeStyle: 'short',
     }),
   };
+}
+
+// Локальные id и связь proposal с сообщением, чтобы повторный клик
+// обновлял именно то предложение, из которого он начат.
+function localizeEntries(entries) {
+  return (entries || []).map((entry) => {
+    const id = nid();
+    return {
+      id,
+      time: now(),
+      ...entry,
+      proposal: entry.proposal ? { ...entry.proposal, messageId: id } : undefined,
+    };
+  });
 }
 
 export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack, onProfileChanged, onSessionExpired }) {
@@ -140,43 +158,119 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     const last = [...messagesRef.current].reverse().find((m) => m.role === 'user' && !m.navigation);
     return typeof last?.text === 'string' ? last.text : '';
   };
+  const userTextBefore = (messageId) => {
+    const list = messagesRef.current;
+    const index = list.findIndex((item) => item.id === messageId);
+    for (let i = index - 1; i >= 0; i -= 1) {
+      if (list[i].role === 'user' && !list[i].navigation && typeof list[i].text === 'string') {
+        return list[i].text;
+      }
+    }
+    return lastUserText();
+  };
 
   const doHandoff = useCallback(async (proposal, signal) => {
-    if (chatPreview || handoffPending.current || typeof proposal?.summary !== 'string' || !proposal.summary.trim()) return;
+    if (chatPreview) {
+      push({ role: 'assistant', system: true, text: 'В предпросмотре передача оператору недоступна.' });
+      return;
+    }
+    if (handoffPending.current) return;
+    const actionId = proposal?.actionId;
+    const origin = proposal?.conversationId || chatIdRef.current;
+    const sameChat = () => !origin || chatIdRef.current === origin;
+    const messageId = proposal?.messageId;
+    if (!actionId && (typeof proposal?.summary !== 'string' || !proposal.summary.trim())) {
+      if (messageId) patch(messageId, (m) => ({ ...m, resolved: true, buttons: [],
+        resolution: 'Обращение не подготовлено: нет описания проблемы.' }));
+      return;
+    }
     handoffPending.current = true;
-    const question = proposal.question || lastUserText();
+    if (messageId) patch(messageId, (m) => ({ ...m, resolved: true, buttons: [],
+      resolution: 'Передаю обращение оператору…' }));
+    const fail = (text, retry) => {
+      if (!sameChat()) return;
+      if (messageId) patch(messageId, (m) => ({ ...m, resolution: 'Передача не подтверждена.' }));
+      // Для V2 action_id завершённого действия повторный POST идемпотентен,
+      // поэтому «повторить» отправляет вопрос новым ходом и получает новое предложение.
+      const retryText = actionId ? (proposal.question || userTextBefore(messageId)) : '';
+      const legacyProposal = retry && !actionId ? { ...proposal, messageId: null } : null;
+      const id = push({
+        role: 'assistant', error: true, text,
+        ...(legacyProposal ? { proposal: legacyProposal } : {}),
+        ...(retry ? {
+          buttons: actionId
+            ? [{ kind: 'retry', label: 'Попробовать снова', text: retryText }]
+            : [{ kind: 'handoffConfirm', label: 'Попробовать снова' }],
+        } : {}),
+      });
+      if (legacyProposal) patch(id, (m) => ({ ...m, proposal: { ...m.proposal, messageId: id } }));
+    };
     try {
+      // V2: подтверждаем именно action_id из предложения сервера.
+      if (actionId && origin) {
+        const result = await confirmHandoff(origin, actionId, signal);
+        if (signal?.aborted || !sameChat()) return;
+        const status = result?.status;
+        if (status === 'confirmed') {
+          const ticket = result?.ticket_id == null ? '' : String(result.ticket_id).trim().slice(0, 80);
+          setPersona('operator');
+          if (messageId) patch(messageId, (m) => ({ ...m, resolution: 'Обращение передано оператору.' }));
+          push({ role: 'assistant', system: true,
+            text: `Обращение передано оператору.${ticket ? ` Номер обращения: **${ticket}**.` : ''}` });
+        } else if (status === 'failed') {
+          fail('Не удалось передать обращение оператору. Попробуйте ещё раз.', true);
+        } else if (status === 'expired') {
+          if (messageId) patch(messageId, (m) => ({ ...m, resolved: true, buttons: [],
+            resolution: 'Предложение устарело: передача оператору больше недоступна.' }));
+        } else if (status === 'sending') {
+          if (messageId) patch(messageId, (m) => ({ ...m, resolved: true, buttons: [],
+            resolution: 'Передача оператору уже выполняется…' }));
+        } else {
+          fail('Результат передачи оператору неизвестен — проверьте историю обращений.', false);
+        }
+        return;
+      }
+      // Legacy-сервер без action_id: старый прямой вызов стенда.
+      const question = proposal.question || lastUserText();
       const r = await handoff({
         summary: proposal.summary.slice(0, 4000),
         question: typeof question === 'string' && !hasSecret(question) ? question.slice(0, 2000) : null,
         checked: Array.isArray(proposal.checked) ? proposal.checked.filter((item) => typeof item === 'string') : null,
         intent: typeof proposal.intent === 'string' ? proposal.intent : null,
       }, signal);
-      if (signal?.aborted) return;
+      if (signal?.aborted || !sameChat()) return;
       if ((typeof r?.ticket_id !== 'string' && typeof r?.ticket_id !== 'number') || !String(r.ticket_id).trim()) {
         throw new Error('Оператор не вернул номер обращения. Результат неизвестен — проверьте историю обращений.');
       }
       setPersona('operator');
+      if (messageId) patch(messageId, (m) => ({ ...m, resolution: 'Обращение передано оператору.' }));
       push({ role: 'assistant', system: true,
         text: `${r.message || 'Обращение передано оператору.'} Номер обращения: **${r.ticket_id}**.` });
     } catch (e) {
-      if (signal?.aborted || e.name === 'AbortError') return;
+      if (signal?.aborted || e.name === 'AbortError' || !sameChat()) return;
       if (e.status === 401) onSessionExpired?.();
-      else push({ role: 'assistant', error: true, text: `Не удалось передать оператору: ${e.message}`,
-        proposal, buttons: [{ kind: 'handoffConfirm', label: 'Попробовать снова' }] });
+      else if (e.status === 404 && actionId) {
+        if (messageId) patch(messageId, (m) => ({ ...m, resolved: true, buttons: [],
+          resolution: 'Предложение устарело: передача оператору больше недоступна.' }));
+      } else if (actionId && (!e.status || e.status >= 500)) {
+        fail('Результат передачи оператору неизвестен — проверьте историю обращений.', false);
+      } else {
+        fail(`Не удалось передать оператору: ${e.message}`, true);
+      }
     } finally {
       handoffPending.current = false;
     }
-  }, [onSessionExpired, push]);
+  }, [onSessionExpired, patch, push]);
 
   const recoverInterrupted = useCallback(async (turn) => {
-    if (chatPreview) return;
+    if (chatPreview || turn.recoveryStarted) return;
+    turn.recoveryStarted = true;
     const sameChat = () => !turn.conversationId || chatIdRef.current === turn.conversationId;
     const markInterrupted = () => {
       if (!sameChat()) return;
       if (turn.lastResultId) patch(turn.lastResultId, (m) => ({ ...m, interrupted: true }));
       push({ role: 'assistant', error: true,
-        text: 'Ответ прервался до подтверждения сохранения.',
+        text: 'Ответ прервался до подтверждения сохранения. Откройте историю чатов, чтобы проверить сохранённые ответы, или повторите вопрос.',
         buttons: [{ kind: 'retry', label: 'Повторить', text: turn.userText }] });
     };
     if (!turn.conversationId) { markInterrupted(); return; }
@@ -184,30 +278,22 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       const detail = await getConversation(turn.conversationId);
       if (!sameChat()) return;
       const list = Array.isArray(detail?.messages) ? detail.messages : [];
-      const lastUserIndex = list.map((item) => item.role).lastIndexOf('user');
-      const savedUser = lastUserIndex >= 0 ? String(list[lastUserIndex].content || '') : '';
-      const savedAnswer = lastUserIndex >= 0 ? list[lastUserIndex + 1] : list[list.length - 1];
-      const marker = (turn.answerStart || '').slice(0, 30);
-      // Сверяем именно текущий ход: сохранённую реплику пользователя и ответ после неё.
-      const sameReply = savedUser.length > 0 && (
-        savedUser.startsWith(turn.userText.slice(0, 80))
-        || turn.userText.startsWith(savedUser.slice(0, 80))
-      );
-      const matches = savedAnswer?.role === 'assistant'
-        && (sameReply || (marker && String(savedAnswer.content || '').includes(marker)));
-      if (matches) {
-        const parsed = parseSavedAnswer(savedAnswer.content);
-        const saved = {
-          text: parsed.text,
-          card: parsed.card,
-          responseId: savedAnswer.response_id,
-          conversationId: turn.conversationId,
-          feedbackEligible: savedAnswer.feedback_eligible === true,
-          feedback: savedAnswer.feedback,
-        };
-        if (turn.lastResultId) patch(turn.lastResultId, (m) => ({ ...m, ...saved }));
-        else push({ role: 'assistant', ...saved });
-        return;
+      const savedAnswer = findSavedTurn(list, turn.requestId);
+      if (savedAnswer) {
+        const restored = localizeEntries(messagesFromSaved(savedAnswer, turn.conversationId));
+        if (restored.length) {
+          // Заменяем частично показанные сообщения этого хода сохранёнными,
+          // чтобы не дублировать текст и карточку.
+          setMessages((prev) => {
+            const ids = new Set(turn.messageIds || []);
+            const first = prev.findIndex((item) => ids.has(item.id));
+            const at = first < 0 ? prev.length : first;
+            const without = prev.filter((item) => !ids.has(item.id));
+            const beforeCount = prev.slice(0, at).filter((item) => !ids.has(item.id)).length;
+            return [...without.slice(0, beforeCount), ...restored, ...without.slice(beforeCount)];
+          });
+          return;
+        }
       }
       markInterrupted();
     } catch {
@@ -215,9 +301,10 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     }
   }, [patch, push]);
 
-  const send = useCallback(async (raw, topic, context = questionContext) => {
+  const send = useCallback(async (raw, topic, context = questionContext, action = null) => {
     const text = (raw !== undefined ? raw : input).trim();
-    if (!text || !active || turnRequest.current || historyRequest.current) return;
+    const actionId = ACTION_IDS.includes(action) ? action : null;
+    if ((!text && !actionId) || !active || turnRequest.current || historyRequest.current) return;
     const message = context ? `${context}. ${text}` : text;
     if (message.length > 2000) {
       push({ role: 'assistant', error: true, text: 'Сократите сообщение до 2 000 символов.' });
@@ -247,8 +334,9 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     turnRequest.current = request;
     setBusy(true);
     setProgress('');
-    const turn = { userText: message, conversationId: chatId, request, completed: false,
-      hasResult: false, failed: false, answerStart: '', lastResultId: null, messageIds: [] };
+    const turn = { userText: message, conversationId: chatId, request, requestId: newRequestId(),
+      completed: false, hasResult: false, failed: false, recoveryStarted: false,
+      promptId: null, handoffId: null, lastResultId: null, messageIds: [] };
     let handedOff = false;
     try {
       if (!chatPreview && !turn.conversationId) {
@@ -260,10 +348,11 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         setGreetingText(detail.messages?.[0]?.content || GREETING.text);
       }
       // Различимые названия в истории: первый вопрос становится темой диалога.
-      if (!chatPreview && turn.conversationId && firstTurn) {
+      if (!chatPreview && turn.conversationId && firstTurn && text) {
         renameConversation(turn.conversationId, text.slice(0, 60)).catch(() => {});
       }
-      for await (const ev of runAgent({ message, topic, conversationId: turn.conversationId, signal: request.signal })) {
+      for await (const ev of runAgent({ message, topic, conversationId: turn.conversationId,
+        requestId: turn.requestId, actionId, signal: request.signal })) {
         if (request.signal.aborted) return;
         if (turn.conversationId && chatIdRef.current !== turn.conversationId) return;
         if (!ev || !ev.type) continue;
@@ -272,15 +361,14 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         } else if (ev.type === 'message' && typeof ev.text === 'string') {
           setProgress(null);
           turn.hasResult = true;
-          if (!turn.answerStart) turn.answerStart = ev.text;
           turn.lastResultId = push({ role: 'assistant', text: ev.text, buttons: knownButtons(ev.buttons) });
           turn.messageIds.push(turn.lastResultId);
+          if (isHandoffPrompt(ev.text)) turn.promptId = turn.lastResultId;
         } else if (ev.type === 'card' && typeof ev.title === 'string' && Array.isArray(ev.rows)) {
           setProgress(null);
           turn.hasResult = true;
           const rows = ev.rows.filter((row) => row && typeof row.label === 'string'
             && (typeof row.value === 'string' || typeof row.value === 'number'));
-          if (!turn.answerStart) turn.answerStart = ev.title;
           // Цены, даты и условия показываем один раз — в карточке.
           for (const id of turn.messageIds) {
             patch(id, (m) => {
@@ -290,7 +378,8 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
             });
           }
           turn.lastResultId = push({ role: 'assistant', card: { title: ev.title, rows }, buttons: knownButtons(ev.buttons) });
-        } else if (ev.type === 'completion' && ev.conversation_id === turn.conversationId
+          turn.messageIds.push(turn.lastResultId);
+        } else if (ev.type === 'completion' && completionMatches(ev, turn)
           && typeof ev.response_id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(ev.response_id)) {
           turn.completed = true;
           if (turn.lastResultId && !handedOff && ev.feedback_eligible === true && ev.outcome === 'answered') {
@@ -301,15 +390,57 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
           turn.hasResult = true;
           handedOff = true;
           const proposal = { summary: ev.summary, question: ev.question || lastUserText(),
-            checked: Array.isArray(ev.checked) ? ev.checked : [], intent: ev.intent };
-          const proposalText = [
-            'Передать обращение оператору?',
-            proposal.question ? `Вопрос: ${proposal.question}` : '',
-            proposal.summary && proposal.summary !== proposal.question ? proposal.summary : '',
-          ].filter(Boolean).join('\n\n');
-          turn.lastResultId = push({ role: 'assistant', text: proposalText, proposal,
-            buttons: [{ kind: 'handoffConfirm', label: 'Передать оператору' },
-              { kind: 'handoffDecline', label: 'Не сейчас' }] });
+            checked: Array.isArray(ev.checked) ? ev.checked.filter((item) => typeof item === 'string') : [],
+            intent: ev.intent, actionId: null, conversationId: turn.conversationId };
+          const buttons = HANDOFF_BUTTONS.map((button) => ({ ...button }));
+          if (turn.promptId) {
+            patch(turn.promptId, (m) => ({
+              ...m,
+              text: proposalText(proposal),
+              proposal: { ...proposal, messageId: turn.promptId },
+              buttons,
+              resolved: false,
+              resolution: undefined,
+            }));
+            turn.handoffId = turn.promptId;
+            turn.lastResultId = turn.promptId;
+          } else {
+            const id = push({ role: 'assistant', text: proposalText(proposal), proposal, buttons });
+            patch(id, (m) => ({ ...m, proposal: { ...m.proposal, messageId: id } }));
+            turn.handoffId = id;
+            turn.lastResultId = id;
+            turn.messageIds.push(id);
+          }
+        } else if (ev.type === 'handoff_offer') {
+          setProgress(null);
+          turn.hasResult = true;
+          const proposal = proposalFromOffer(ev, turn.conversationId);
+          if (!proposal) continue;
+          // Сервер присылает общий текст «Передать обращение оператору?» перед
+          // handoff_offer; превращаем его в подробное предложение, а не дублируем.
+          const targetId = turn.handoffId || turn.promptId;
+          const buttons = HANDOFF_BUTTONS.map((button) => ({ ...button }));
+          if (turn.handoffId && turn.promptId && turn.promptId !== turn.handoffId) {
+            patch(turn.promptId, (m) => ({ ...m, hidden: true }));
+          }
+          if (targetId) {
+            patch(targetId, (m) => ({
+              ...m,
+              text: proposalText(proposal),
+              proposal: { ...proposal, messageId: targetId },
+              buttons,
+              resolved: false,
+              resolution: undefined,
+            }));
+            turn.handoffId = targetId;
+            turn.lastResultId = targetId;
+          } else {
+            const id = push({ role: 'assistant', text: proposalText(proposal), proposal, buttons });
+            patch(id, (m) => ({ ...m, proposal: { ...m.proposal, messageId: id } }));
+            turn.handoffId = id;
+            turn.lastResultId = id;
+            turn.messageIds.push(id);
+          }
         } else if (ev.type === 'error' && typeof ev.text === 'string') {
           setProgress(null);
           turn.hasResult = true;
@@ -432,6 +563,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
           kind: label === 'Описать свой вопрос' ? 'compose' : 'reply',
           label,
           text: questionCommands[label] || (label === 'Медленно работает' ? 'Медленно работает интернет' : label),
+          actionId: actionIdForLabel(label),
         })), [b.label]);
     } else if (b.kind === 'menuBack') {
       if (menuTrail.length > 1) onButton({ kind: 'section', label: menuTrail[0] });
@@ -448,6 +580,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       push({ role: 'user', text: b.label, navigation: true });
       showMenu(b.label, questionMenus[b.label].map((label) => ({
         kind: 'reply', label, text: questionCommands[label] || `${b.label}: ${label}`,
+        actionId: actionIdForLabel(label),
       })), [menuTrail[0], b.label]);
     } else if (b.kind === 'reply' && questionPrompts[b.label]) {
       push({ role: 'user', text: b.label, navigation: true });
@@ -460,23 +593,17 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       // повторно со старой карточки.
       if (m?.id) patch(m.id, (item) => ({ ...item, resolved: true, buttons: [] }));
       const command = questionCommands[b.text || b.label] || b.text || b.label;
+      const actionId = b.actionId || actionIdForLabel(b.label) || actionIdForLabel(command);
       if (command === 'Мои подключённые услуги') showConnectedServices();
-      else if (command === 'Пополнить баланс') {
-        push({ role: 'user', text: 'Пополнить баланс' });
-        setTopUp({ amount: null });
-      } else send(command, undefined, '');
+      else send(command, undefined, '', actionId);
     } else if (b.kind === 'retry') {
       setQuestionContext('');
       if (m?.id) patch(m.id, (item) => ({ ...item, resolved: true, buttons: [] }));
-      send(b.text || lastUserText());
-    } else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции недоступны.' });
-    else if (b.kind === 'link') {
-      const url = paymentUrl(b.url) || safeChatUrl(b.url);
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
-    } else if (b.kind === 'topup') setTopUp({ ...b, sourceId: m?.id });
-    else if (b.kind === 'service') setSheet({ ...b, sourceId: m?.id });
-    else if (b.kind === 'handoffConfirm') {
-      const proposal = m?.proposal || b;
+      send(b.text || userTextBefore(m?.id));
+    } else if (b.kind === 'handoffConfirm') {
+      const proposal = m?.proposal
+        ? { ...m.proposal, messageId: m.id }
+        : { ...b, conversationId: chatIdRef.current, messageId: m?.id };
       if (m?.id) patch(m.id, (item) => ({ ...item, resolved: true, buttons: [] }));
       const request = new AbortController();
       turnRequest.current = request;
@@ -488,13 +615,18 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       });
     } else if (b.kind === 'handoffDecline') {
       if (m?.id) patch(m.id, (item) => ({ ...item, resolved: true, buttons: [], resolution: 'Передача отменена.' }));
-    } else if (b.kind === 'handoff') {
+    } else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции недоступны.' });
+    else if (b.kind === 'link') {
+      const url = paymentUrl(b.url) || safeChatUrl(b.url);
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    } else if (b.kind === 'topup') setTopUp({ ...b, sourceId: m?.id });
+    else if (b.kind === 'service') setSheet({ ...b, sourceId: m?.id });
+    else if (b.kind === 'handoff') {
       // Кнопка-предложение от сервера: сначала подтверждение, без автоматического POST.
       if (m?.id) {
-        patch(m.id, (item) => ({ ...item, proposal: b, buttons: [
-          { kind: 'handoffConfirm', label: 'Передать оператору' },
-          { kind: 'handoffDecline', label: 'Не сейчас' },
-        ] }));
+        patch(m.id, (item) => ({ ...item, proposal: {
+          ...b, actionId: null, conversationId: chatIdRef.current, messageId: m.id,
+        }, buttons: HANDOFF_BUTTONS.map((button) => ({ ...button })) }));
       }
     }
   };
@@ -517,14 +649,11 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     setChatId(detail?.id || null);
     chatIdRef.current = detail?.id || null;
     setGreetingText(greeting?.content || GREETING.text);
-    setMessages(history.map((message) => {
-      const parsed = message.role === 'assistant' ? parseSavedAnswer(message.content) : { text: message.content, card: null };
-      return {
-        id: nid(), role: message.role, text: parsed.text, card: parsed.card,
-        responseId: message.response_id, conversationId: detail.id,
-        feedbackEligible: message.feedback_eligible === true, feedback: message.feedback,
-      };
-    }));
+    setMessages(history.flatMap((message) => localizeEntries(messagesFromSaved(message, detail?.id))));
+    if (detail?.id && detail?.title) {
+      setChats((previous) => previous.map((chat) => (chat.id === detail.id
+        ? { ...chat, title: detail.title } : chat)));
+    }
     setMenuTrail([]);
     setQuestionContext('');
     setPersona('assistant');
