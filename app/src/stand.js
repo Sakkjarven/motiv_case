@@ -1,4 +1,4 @@
-const RAW_URL = process.env.REACT_APP_STAND_URL;
+const RAW_URL = window.MOTIV_STAND_URL ?? process.env.REACT_APP_STAND_URL;
 export const STAND_URL = (RAW_URL === undefined ? 'http://localhost:8080' : RAW_URL).replace(/\/$/, '');
 export const AGENT_URL = process.env.REACT_APP_AGENT_URL || '/api/chat';
 const AGENT_BASE = AGENT_URL.replace(/\/chat\/?$/, '');

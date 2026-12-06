@@ -1,20 +1,10 @@
 # Локальная интеграция frontend и backend
 
-## Сборка `codex/integration-release`
+## Docker
 
-Эта ветка включает `codex/local-chat-integration` и `codex/stand-session`.
-В Docker React обращается к агенту через Nginx по `/api`. Вход, обновление
-и выход используют серверную сессию. Диалоги хранятся в SQLite на томе Compose.
-
-Заполните локальный `.env` по `.env.example`. Поддерживается GigaChat-2
-с `LLM_BASE_URL=https://api.giga.chat/v1` и отдельным ключом модели.
-
-```powershell
-docker compose up -d --build
-```
-
-- [Приложение](http://localhost:3000)
-- [Проверка агента через прокси](http://localhost:3000/api/health)
+Запустите `docker compose up --build` и откройте [localhost:3000](http://localhost:3000).
+В одном контейнере работают WebView, агент и, по умолчанию, локальный учебный стенд.
+Инструкции по переключению на внешний API приведены в [корневом README](../README.md).
 
 Для демонстрации выберите тестового абонента `9000000003`, откройте
 «Поддержка» → «Чат с ассистентом» и отправьте «Не работает интернет».

@@ -13,7 +13,9 @@
 
 ## Быстрый старт
 
-В корне проекта создай свой `.env` по образцу `.env.example`. Если `.env` уже есть, открой его. В PowerShell для первого запуска:
+Текущая версия проекта запускается из корня командой `docker compose up --build`. [Инструкция для локального демо](../README.md).
+
+Для подключения внешнего стенда создай свой `.env` по образцу `.env.example`. Если `.env` уже есть, открой его. В PowerShell для первого запуска:
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -23,7 +25,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 2. Для облачной модели открой в Сбер Студии проект GigaChat API для физлица, перейди в «Настройка API» и нажми «Получить ключ». Скопируй значение «Ключ авторизации» в `LLM_API_KEY` целиком, без префикса `Basic`. Адрес и модель уже указаны в образце. Ключ хранится в локальном `.env`, который исключён из Git.
 3. Выполни `docker compose up -d --build` и открой [приложение](http://localhost:3000). Войди под тестовым номером `9000000001` с паролем `motiv2026`, затем задай вопрос в чате. Агент обращается к GigaChat через интернет с компьютера каждого участника.
 
-Если менялись только поля `LLM_*` в `.env`, примени их командой `docker compose up -d agent`.
+Если менялись только поля `LLM_*` в `.env`, примени их командой `docker compose up -d app`.
 
 Без Docker: `cd app && npm ci && REACT_APP_STAND_URL=… REACT_APP_CLIENT_ID=… REACT_APP_CLIENT_SECRET=… REACT_APP_AGENT_URL=http://localhost:8000/chat npm start`.
 
@@ -167,7 +169,7 @@ Qwen3.6-35B-A3B. Учитывайте это в экономике.
 Чтобы проверить только модель из запущенного контейнера:
 
 ```bash
-docker compose exec agent python -c "import asyncio; from model_client import llm; print(asyncio.run(llm([dict(role='user',content='Ответь словом привет')])))"
+docker compose exec app python -c "import asyncio; from agent.model_client import llm; print(asyncio.run(llm([dict(role='user',content='Ответь словом привет')])))"
 ```
 
 Модель может ответить плохо: китайский текст посреди русского, обрыв на полуслове, зацикливание, пустой ответ,

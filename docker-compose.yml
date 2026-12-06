@@ -1,33 +1,23 @@
-# Локальный запуск после настройки .env: docker compose up --build
 services:
   app:
-    build:
-      context: ./app
-      args:
-        REACT_APP_STAND_URL: ${STAND_URL:-https://hackathon.motivtelecom.ru}
-        REACT_APP_AGENT_URL: /api/chat
-    depends_on:
-      - agent
-    ports: ["127.0.0.1:3000:80"]
-
-  agent:
-    build: ./agent
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - agent-data:/data
     environment:
+      MOTIV_MODE: ${MOTIV_MODE:-auto}
       STAND_URL: ${STAND_URL:-https://hackathon.motivtelecom.ru}
       STAND_SITE_AUTH: ${STAND_SITE_AUTH:-}
       STAND_VERIFY: ${STAND_VERIFY:-}
       CLIENT_ID: ${CLIENT_ID:-}
       CLIENT_SECRET: ${CLIENT_SECRET:-}
-      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.giga.chat/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_MODEL: ${LLM_MODEL:-GigaChat-2}
       CHAT_DIALOG_V2: ${CHAT_DIALOG_V2:-1}
       APP_ORIGINS: ${APP_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-0}
-      DATABASE_PATH: /data/agent.db
-    volumes:
-      - agent-data:/data
-    ports: ["127.0.0.1:8000:8000"]
 
 volumes:
   agent-data:
