@@ -22,7 +22,7 @@ import {
   stripCardRows, stripCardSentences, knownButtons, hasSecret,
 } from '../chatText';
 import {
-  ACTION_IDS, HANDOFF_BUTTONS, actionIdForLabel, completionMatches, findSavedTurn,
+  ACTION_IDS, HANDOFF_BUTTONS, actionIdForLabel, completionMatches, confirmedHandoffTicket, findSavedTurn,
   isHandoffPrompt, messagesFromSaved, newRequestId, proposalFromOffer, proposalText,
 } from '../dialogContract';
 
@@ -204,12 +204,12 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         const result = await confirmHandoff(origin, actionId, signal);
         if (signal?.aborted || !sameChat()) return;
         const status = result?.status;
-        if (status === 'confirmed') {
-          const ticket = result?.ticket_id == null ? '' : String(result.ticket_id).trim().slice(0, 80);
+        const ticket = confirmedHandoffTicket(result);
+        if (ticket) {
           setPersona('operator');
           if (messageId) patch(messageId, (m) => ({ ...m, resolution: 'Обращение передано оператору.' }));
           push({ role: 'assistant', system: true,
-            text: `Обращение передано оператору.${ticket ? ` Номер обращения: **${ticket}**.` : ''}` });
+            text: `Обращение передано оператору. Номер обращения: **${ticket}**.` });
         } else if (status === 'failed') {
           fail('Не удалось передать обращение оператору. Попробуйте ещё раз.', true);
         } else if (status === 'expired') {
@@ -603,6 +603,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       });
     } else if (b.kind === 'handoffDecline') {
       if (m?.id) patch(m.id, (item) => ({ ...item, resolved: true, buttons: [], resolution: 'Передача отменена.' }));
+      if (m?.proposal?.actionId) send('Не сейчас', undefined, '');
     } else if (chatPreview) push({ role: 'assistant', system: true, text: 'В предпросмотре операции недоступны.' });
     else if (b.kind === 'link') {
       const url = paymentUrl(b.url) || safeChatUrl(b.url);
@@ -644,7 +645,8 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     }
     setMenuTrail([]);
     setQuestionContext('');
-    setPersona('assistant');
+    const confirmed = history.some(({ operation }) => confirmedHandoffTicket(operation));
+    setPersona(confirmed ? 'operator' : 'assistant');
     setInput('');
     setProgress(null);
     setBusy(false);

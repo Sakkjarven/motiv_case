@@ -440,8 +440,9 @@ def _display_blocks(events):
 
 async def _commit_events(body, request, session, context, response_id, events, user_text, outcome):
     repo = request.app.state.conversations
-    proposed = next((event for event in events if event["type"] == "handoff"), None)
-    events = [event for event in events if event["type"] != "handoff"]
+    offer_types = {"handoff", "operator_offer"}
+    proposed = next((event for event in events if event["type"] in offer_types), None)
+    events = [event for event in events if event["type"] not in offer_types]
     offer = None
     if proposed and body.conversation_id:
         clean = conversations.sanitize_replika
@@ -616,7 +617,8 @@ async def confirm_handoff(conversation_id: str, body: HandoffConfirmation, reque
         ticket_id = None
         try:
             ticket_id = await request.app.state.stand.submit_handoff(session.access_token, claim["payload"])
-            status = "confirmed"
+            ticket_id = (str(ticket_id).strip() or None) if type(ticket_id) in {str, int} else None
+            status = "confirmed" if ticket_id else "unknown"
         except StandError as exc:
             status = "failed" if exc.status in {400, 401, 403, 404, 422} else "unknown"
         except Exception as exc:

@@ -150,6 +150,12 @@ describe('история: blocks и operation', () => {
     expect(entries[1].text).toContain('T-42');
   });
 
+  test.each([null, ' ', {}])('confirmed без действительного тикета показывает неизвестный результат: %p', (ticket_id) => {
+    const view = handoffView({ kind: 'handoff', status: 'confirmed', ticket_id });
+    expect(view.status).toBe('unknown');
+    expect(view.notice).toMatchObject({ error: true });
+  });
+
   test('failed и unknown показывают видимое состояние', () => {
     const failed = messagesFromSaved({
       role: 'assistant', content: 'Передать обращение оператору?',

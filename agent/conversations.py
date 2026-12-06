@@ -462,10 +462,17 @@ class SqliteConversationRepository:
         return await self.db.transaction(claim)
 
     async def finish_handoff(self, action_id: str, status: str, ticket_id: str | None):
-        await self.db.execute(
-            "UPDATE handoff_actions SET status = ?, ticket_id = ? WHERE id = ? AND status = 'sending'",
-            (status, ticket_id, action_id),
-        )
+        def finish(conn):
+            row = conn.execute(
+                "UPDATE handoff_actions SET status = ?, ticket_id = ? WHERE id = ? AND status = 'sending'"
+                " RETURNING response_id",
+                (status, ticket_id, action_id),
+            ).fetchone()
+            if row:
+                outcome = "handoff" if status == "confirmed" else "error"
+                conn.execute("UPDATE response_turns SET outcome = ? WHERE id = ?", (outcome, row["response_id"]))
+
+        await self.db.transaction(finish)
 
 
 # ---------------------------------------------------------------------------

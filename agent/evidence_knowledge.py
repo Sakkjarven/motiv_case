@@ -312,6 +312,8 @@ async def collect_knowledge(
     if include_apn and not any(query.topic == "apn" for query in queries):
         queries.append(KnowledgeQuery(topic="apn", aspect="internet"))
     unique = {(query.topic, query.destination, query.aspect, query.resource): query for query in queries}
+    priced_roaming = {(item.slots.destination, item.slots.aspect) for item in interpretation.requests
+                      if item.topic == "roaming" and item.slots.roaming_price}
     for query in list(unique.values())[:2]:
         if query.topic == "roaming":
             if query.destination is None:
@@ -378,11 +380,22 @@ async def collect_knowledge(
             bundle.next_step = NextStep(kind="advise", guidance="Подтверждённая инструкция по этой настройке сейчас недоступна.")
         if query.topic in {"apn", "tethering"} and not found:
             bundle.missing.append(f"kb_{query.topic}_instruction")
+        if (query.topic == "roaming" and (query.destination, query.aspect) in priced_roaming
+                and query.aspect in {"sms", "internet"} and query.destination):
+            item = "SMS" if query.aspect == "sms" else "интернета"
+            bundle.missing.append("kb_roaming_rate")
+            bundle.events.append({"type": "message",
+                                  "text": f"Стоимость {item} в роуминге ({query.destination}) не подтверждена."})
+            if bundle.next_step is None:
+                bundle.next_step = NextStep(kind="advise", guidance="Цены зависят от страны и вида связи.")
         if not asks_call_price:
             continue
         usable_rates = [(label, *next(iter(rates.items()))) for label, rates in rates_by_label.items() if len(rates) == 1]
         if not usable_rates:
             bundle.missing.append("kb_roaming_rate")
+            if (query.destination, "calls") in priced_roaming:
+                bundle.events.append({"type": "message",
+                                      "text": f"Стоимость звонков в роуминге ({query.destination}) не подтверждена."})
             if bundle.next_step is None:
                 bundle.next_step = NextStep(kind="advise", guidance="Стоимость звонков для этой страны в базе знаний не подтверждена.")
         for label, amount, article_id in usable_rates:

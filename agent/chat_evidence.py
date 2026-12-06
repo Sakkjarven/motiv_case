@@ -145,6 +145,12 @@ def _merge(bundles: list[EvidenceBundle]) -> EvidenceBundle:
         if next_step is None or (bundle.next_step and bundle.next_step.kind == "offer_topup"
                                  and next_step.kind in {"ask", "advise"} and next_step.pending_kind != "sim_cooldown"):
             next_step = bundle.next_step
+    represented = {event.get("text") for event in events if event.get("type") == "message"}
+    for bundle in bundles:
+        step = bundle.next_step
+        if step and step != next_step and step.kind in {"advise", "offer_service"} and step.guidance not in represented:
+            events.append({"type": "message", "text": step.guidance})
+            represented.add(step.guidance)
     return EvidenceBundle(
         facts=list(facts.values()), articles=list(articles.values()), missing=list(missing),
         checks=checks, next_step=next_step, events=events,

@@ -335,8 +335,8 @@ async def test_apn_failure_offers_operator_and_explicit_request_reuses_real_chec
     assert "inet.ycc.ru" in setup[1]["text"]
     assert repo.commands[-1].context.pending.kind == "apn_result"
     failure = await send(client, chat_id, "Не помогло")
-    assert [event["type"] for event in failure] == ["status", "message", "completion"]
-    assert failure[1]["buttons"][0]["kind"] == "reply"
+    assert [event["type"] for event in failure] == ["status", "message", "message", "handoff_offer", "completion"]
+    assert failure[-2]["action_id"]
     assert repo.commands[-1].context.pending.kind == "operator_confirmation"
 
     trace.clear()
@@ -373,7 +373,8 @@ async def test_bearer_only_request_cannot_confirm_without_saved_context(demo):
     client.cookies.clear()
     headers = {"Authorization": "Bearer account-1"}
     response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
-    assert [event["type"] for event in events(response)] == ["status", "message"]
+    assert [event["type"] for event in events(response)] == ["status", "message", "message"]
+    assert "с сохранением истории" in events(response)[-1]["text"]
     assert "оператор" in events(response)[1]["text"]
     assert "profile" not in trace
 

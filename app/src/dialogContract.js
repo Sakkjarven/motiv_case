@@ -132,12 +132,18 @@ function handoffProposal(operation, actionId) {
   };
 }
 
+export function confirmedHandoffTicket(operation) {
+  const ticket = operation?.ticket_id;
+  return operation?.status === 'confirmed' && ['number', 'string'].includes(typeof ticket)
+    ? String(ticket).trim().slice(0, 80) : '';
+}
+
 // Состояние передачи оператору из message.operation для истории.
 export function handoffView(operation) {
   if (!operation || operation.kind !== 'handoff') return null;
   const status = HANDOFF_STATUSES.has(operation.status) ? operation.status : 'unknown';
   const actionId = isActionId(operation.action_id) ? operation.action_id : null;
-  const ticket = operation.ticket_id == null ? '' : String(operation.ticket_id).trim().slice(0, 80);
+  const ticket = confirmedHandoffTicket(operation);
   if (status === 'offered') {
     if (!actionId) return { status: 'expired', actionId: null, proposal: null,
       resolution: 'Предложение устарело: передача оператору больше недоступна.' };
@@ -146,10 +152,10 @@ export function handoffView(operation) {
   if (status === 'sending') {
     return { status, actionId, resolution: 'Передача оператору выполняется… Если статус не обновится, откройте историю.' };
   }
-  if (status === 'confirmed') {
+  if (status === 'confirmed' && ticket) {
     return { status, actionId, notice: {
       system: true,
-      text: `Обращение передано оператору.${ticket ? ` Номер обращения: **${ticket}**.` : ''}`,
+      text: `Обращение передано оператору. Номер обращения: **${ticket}**.`,
     } };
   }
   if (status === 'failed') {

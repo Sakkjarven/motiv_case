@@ -223,10 +223,10 @@ async def test_history_migration_preserves_legacy_manual_title_and_feedback(tmp_
     assert (await repo.get("A", chat.id)).title == "Новый чат"
 
 
-@pytest.mark.parametrize("upstream_status", ["confirmed", "unknown"])
+@pytest.mark.parametrize("upstream_status", ["confirmed", "unknown", "missing_ticket", "failed"])
 def test_handoff_requires_owned_confirmation_and_is_recorded(client_factory, monkeypatch, upstream_status):
     import main
-    from contracts import StandTimeout
+    from contracts import StandError, StandTimeout
 
     a, b = client_factory(), client_factory()
     login(a, "9000000003")
@@ -240,6 +240,10 @@ def test_handoff_requires_owned_confirmation_and_is_recorded(client_factory, mon
         calls.append((token, payload))
         if upstream_status == "unknown":
             raise StandTimeout()
+        if upstream_status == "failed":
+            raise StandError(422, code=None, message="Rejected")
+        if upstream_status == "missing_ticket":
+            return ""
         return "ticket-42"
 
     monkeypatch.setattr(main, "handle", handle)
@@ -258,7 +262,8 @@ def test_handoff_requires_owned_confirmation_and_is_recorded(client_factory, mon
     assert a.post(path, json=action).status_code == 403
     assert a.get(f"/conversations/{cid}").json()["messages"][-1]["operation"]["action_id"] == action["action_id"]
     result = a.post(path, json=action, headers=csrf(a)).json()
-    assert result == {"status": upstream_status, "ticket_id": "ticket-42" if upstream_status == "confirmed" else None}
+    expected_status = "unknown" if upstream_status == "missing_ticket" else upstream_status
+    assert result == {"status": expected_status, "ticket_id": "ticket-42" if upstream_status == "confirmed" else None}
     assert a.post(path, json=action, headers=csrf(a)).json() == result
     assert len(calls) == 1
     operation = a.get(f"/conversations/{cid}").json()["messages"][-1]["operation"]

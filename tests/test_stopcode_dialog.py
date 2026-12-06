@@ -134,7 +134,7 @@ async def test_call_followup_offers_human_instead_of_repeating_the_profile():
     assert (slots.day, slots.call_location, slots.symptom) == ("today", "outdoors", "outgoing")
     assert offer.outcome == "needs_input"
     assert offer.context.pending.kind == "operator_confirmation"
-    assert [event["type"] for event in offer.events] == ["message"]
+    assert [event["type"] for event in offer.events] == ["message", "operator_offer"]
     assert "Подключены по профилю" not in offer.events[0]["text"]
     assert any("оператор" in button["label"].lower() for button in offer.events[0]["buttons"])
     confirmed = await dialog.say("Да, передайте")
@@ -147,7 +147,7 @@ async def test_second_unresolved_turn_offers_operator_and_decline_closes_it():
     await dialog.say("У меня какая-то ерунда")
     result = await dialog.say("Опять то же самое")
     assert result.context.pending.kind == "operator_confirmation"
-    assert [event["type"] for event in result.events] == ["message"]
+    assert [event["type"] for event in result.events] == ["message", "operator_offer"]
     declined = await dialog.say("Нет, спасибо")
     assert declined.context.pending is None
     assert not any(event["type"] == "handoff" for event in declined.events)
@@ -252,7 +252,8 @@ async def test_followup_uses_charge_reference_and_source_error_is_visible():
     await dialog.say("Последнее списание")
     result = await dialog.say("Что это?")
     assert dialog.reads[-1][0].refers_to == "charge.example"
-    assert result.outcome == "error"
+    assert result.outcome == "needs_input"
+    assert result.events[-1]["type"] == "operator_offer"
 
 
 @pytest.mark.asyncio

@@ -57,6 +57,7 @@ class Slots(DialogModel):
     resource: Literal["rutube"] | None = None
     call_location: Literal["home", "work", "outdoors", "everywhere"] | None = None
     whitelist_query: Literal["availability", "timeline"] | None = None
+    roaming_price: StrictBool | None = None
     charge_month: Literal["current"] | Annotated[StrictInt, Field(ge=1, le=12)] | None = None
     charge_year: Annotated[StrictInt, Field(ge=1, le=9999)] | None = None
 
@@ -64,7 +65,8 @@ class Slots(DialogModel):
     def serialize_slots(self, serialize):
         data = serialize(self)
         for key in ("device_topic", "payment_goal", "package_exhausted", "service_view", "charge_scope",
-                    "cooldown_check", "resource", "call_location", "whitelist_query", "charge_month", "charge_year"):
+                    "cooldown_check", "resource", "call_location", "whitelist_query", "charge_month", "charge_year",
+                    "roaming_price"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

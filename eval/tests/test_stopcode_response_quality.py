@@ -185,6 +185,39 @@ async def test_roaming_followup_reports_unavailable_price_instead_of_generic_dra
 
 
 @pytest.mark.asyncio
+async def test_georgia_price_and_both_aspects_keep_the_country(chat):
+    send, _, calls = chat
+    result = await send("Сколько стоит роуминг в Грузии?")
+    assert ("roaming", "Грузия", "calls") in calls
+    assert "не подтверждена" in message(result) and "стране вы хотите" not in message(result)
+    await send("А сколько стоит роуминг?")
+    assert ("roaming", "Грузия", "calls") in calls
+    result = await send("Звонки и СМС и разные виды")
+    assert ("roaming", "Грузия", "calls") in calls and ("roaming", "Грузия", "sms") in calls
+    assert "Стоимость звонков" in message(result) and "Стоимость SMS" in message(result)
+    assert sum(event["type"] == "handoff_offer" for event in result) == 1
+    await send("Грузия")
+    assert ("roaming", "Грузия", "calls") in calls
+
+
+@pytest.mark.asyncio
+async def test_compound_complaint_answers_internet_and_subscriptions_and_offers_refund_review(chat):
+    send, _, calls = chat
+    await send("Какой у меня тариф?")
+    result = await send("Вы че там офигели?? Вчера закинул 500р седня уже минус, инет еле ползает "
+                        "в Сочи вообще не грузит ничего!! Верните бабки и отключите все платные "
+                        "подписки срочно иначе уйду к другому оператору")
+    assert calls.count("profile") == 1
+    assert "возврата платежа" in message(result)
+    assert "ограничение мобильного интернета" in message(result).lower()
+    assert any("Мелодия вместо гудка" in button.get("label", "") for event in result
+               for button in event.get("buttons", []))
+    (offer,) = [event for event in result if event["type"] == "handoff_offer"]
+    assert "инет еле ползает" in offer["question"]
+    assert result[-1]["outcome"] == "needs_input"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("chat", ["cooldown"], indirect=True)
 async def test_sms_followup_offers_one_escalation_question_without_transferring_the_chat(chat):
     send, _, calls = chat
@@ -193,7 +226,8 @@ async def test_sms_followup_offers_one_escalation_question_without_transferring_
     failed = await send("Ссылка из SMS не открывается. Что мне теперь делать?")
     text = message(failed)
     assert "ссылка из SMS" in text and text.count("?") == 1
-    assert not any(event["type"] in {"handoff", "handoff_offer"} for event in failed)
+    assert sum(event["type"] == "handoff_offer" for event in failed) == 1
+    assert not any(event["type"] == "handoff" for event in failed)
     assert calls.count("profile") == 1
     prepared = await send("Да")
     (offer,) = [event for event in prepared if event["type"] == "handoff_offer"]
