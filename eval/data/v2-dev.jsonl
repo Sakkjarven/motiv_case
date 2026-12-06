@@ -1,0 +1,147 @@
+{"id":"v2-001","text":"Значок 4G есть, а ни один сайт через симку не открывается","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-002","text":"Перестал работать мобильный интернет после обеда","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-003","text":"Блин, с мобильного интернета все приложения офлайн","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-004","text":"Моб. инет отвалился, по вайфаю всё ок","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-005","text":"После отключения Wi-Fi телефон вообще не выходит в сеть через данные","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-006","text":"На телефоне нет интернета по LTE, мессенджеры тоже молчат","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-007","text":"Сотовые данные включены, но страницы совсем не грузятся","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-008","text":"Ни одна страница не открывается на мобильных данных, уже час так","scope":"motiv","intents":["internet_down"]}
+{"id":"v2-009","text":"Подскажите, как называется план на моём номере","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-010","text":"Где увидеть, на каком тарифе я сижу?","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-011","text":"Хочу узнать название действующего тарифного плана","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-012","text":"Какой пакет условий сейчас действует у моего номера?","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-013","text":"За сколько у меня тариф в месяц?","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-014","text":"Интересуют условия текущего тарифа, не переход","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-015","text":"Гляньте мой тарифный план, забыл как зовётся","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-016","text":"Подскажите действующую абонентскую плату","scope":"motiv","intents":["tariff_info"]}
+{"id":"v2-017","text":"До тёти дозвониться никак не получается","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-018","text":"На телефоне всё утро только экстренные вызовы","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-019","text":"С улицы жму вызов и он сразу обрывается","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-020","text":"Не проходят входящие, мне уже трое сказали","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-021","text":"Трубка не видит мобильную сеть, хотя симка на месте","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-022","text":"Чёрт, связь совсем исчезла в посёлке","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-023","text":"Мне на номер звонят, а вызов до телефона не доходит","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-024","text":"На парковке исходящие сразу сбрасываются","scope":"motiv","intents":["no_connection"]}
+{"id":"v2-025","text":"Что за вчерашнее списание в моих операциях?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-026","text":"Куда делись деньги после снятия со счёта утром?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-027","text":"За какую опцию с меня сняли деньги ночью?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-028","text":"Разберите, пожалуйста, последнее платное списание","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-029","text":"Где узнать причину списания средств со счёта?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-030","text":"С баланса вечером сняло непонятную сумму, за что?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-031","text":"Что за строка со списанием за утро?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-032","text":"С чего это у меня минус после списания за подписку?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"v2-033","text":"Пополняла через банк, но деньги так и не поступили","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-034","text":"Оплата в банке успешна, а на мобильный счёт не зачислилось","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-035","text":"Чек есть, пополнения на номере не видно","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-036","text":"Деньги не дошли на телефон после оплаты в приложении","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-037","text":"Внёс деньги через терминал, баланс до сих пор тот же","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-038","text":"Последнее пополнение можно проверить?","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-039","text":"Оплатил номер вчера, счёт до сих пор пустой","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-040","text":"Платёж за связь завис, на телефоне ничего не прибавилось","scope":"motiv","intents":["payment_missing"]}
+{"id":"v2-041","text":"Не могу найти телефон, надо срочно заблокировать номер","scope":"motiv","intents":["number_block"]}
+{"id":"v2-042","text":"Разблокируйте SIM, телефон нашёлся","scope":"motiv","intents":["number_block"]}
+{"id":"v2-043","text":"У меня стащили SIM-карту, как её заблокировать?","scope":"motiv","intents":["number_block"]}
+{"id":"v2-044","text":"Нужна временная блокировка номера, отдал телефон в ремонт","scope":"motiv","intents":["number_block"]}
+{"id":"v2-045","text":"Мой телефон потерян вместе с симкой","scope":"motiv","intents":["number_block"]}
+{"id":"v2-046","text":"Остановите обслуживание симки, она потерялась","scope":"motiv","intents":["number_block"]}
+{"id":"v2-047","text":"На всякий случай хочу поставить блокировку на SIM","scope":"motiv","intents":["number_block"]}
+{"id":"v2-048","text":"Как снять блокировку с моего номера?","scope":"motiv","intents":["number_block"]}
+{"id":"v2-049","text":"Мобильный интернет есть, но видео еле открывается","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-050","text":"Интернет грузит по минуте, даже фотку не посмотреть","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-051","text":"Очень медленно стал работать инет по LTE","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-052","text":"Всё открывается, но скорость мобильного интернета почти ноль","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-053","text":"Моб. интернет еле грузит с утра","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-054","text":"Интернет жутко тормозит во дворе, хотя сигнал полный","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-055","text":"Мобильная сеть есть, а сайты долго грузятся","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-056","text":"Видео на сотовых данных то и дело буферится, страницы тоже медленные","scope":"motiv","intents":["slow_internet"]}
+{"id":"v2-057","text":"Хочу перейти с текущего тарифа на другой план","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-058","text":"Можно перевести меня на тариф подешевле?","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-059","text":"Мне бы поменять тариф на что-то с большим пакетом","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-060","text":"Надо сменить тариф, этот уже не подходит","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-061","text":"Подскажите порядок перехода на новый тариф","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-062","text":"Как перейти на другой тарифный план без смены номера?","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-063","text":"Что делать, если хочу выбрать другой тариф?","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-064","text":"Хотела бы переключиться на новый тариф","scope":"motiv","intents":["change_tariff"]}
+{"id":"v2-065","text":"Отключите подписку на гороскопы, пожалуйста","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-066","text":"Уберите опцию с музыкой при звонке","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-067","text":"Отпишите меня от платных прогнозов","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-068","text":"Мне больше не нужна услуга мелодии, отключите её","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-069","text":"Отключить мелодию вместо гудка можно?","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-070","text":"Хочу отменить ежедневную платную подписку","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-071","text":"Как отказаться от подключённой платной опции?","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-072","text":"Пакет уведомлений отключите, я им не пользуюсь","scope":"motiv","intents":["deactivate_service"]}
+{"id":"v2-073","text":"На следующей неделе лечу в Турцию, сколько там звонки?","scope":"motiv","intents":["roaming"]}
+{"id":"v2-074","text":"Что со связью за границей, еду в Армению","scope":"motiv","intents":["roaming"]}
+{"id":"v2-075","text":"Подскажите, как тарифицируется SMS в роуминге","scope":"motiv","intents":["roaming"]}
+{"id":"v2-076","text":"Нужна информация про международный роуминг в Грузии","scope":"motiv","intents":["roaming"]}
+{"id":"v2-077","text":"Буду в поездке за границей, хочу знать цену интернета","scope":"motiv","intents":["roaming"]}
+{"id":"v2-078","text":"Роуминг в Египте подскажите по минутам","scope":"motiv","intents":["roaming"]}
+{"id":"v2-079","text":"Как пользоваться симкой за пределами России?","scope":"motiv","intents":["roaming"]}
+{"id":"v2-080","text":"Едем в Казахстан, какие условия для мобильной связи?","scope":"motiv","intents":["roaming"]}
+{"id":"v2-081","text":"Где на андроиде прописать точку доступа?","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-082","text":"Нужны параметры APN для нового телефона","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-083","text":"Можно инструкцию, как настроить данные на смартфоне вручную?","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-084","text":"Где включается режим модема на айфоне?","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-085","text":"Хочу расшарить инет на ноутбук с телефона","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-086","text":"Помогите с настройкой точки доступа на планшете","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-087","text":"Где взять настройки для мобильного интернета после сброса?","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-088","text":"Как раздать трафик с телефона на компьютер?","scope":"motiv","intents":["device_settings"]}
+{"id":"v2-089","text":"В какой день будет следующее списание за телефон?","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-090","text":"Подскажите дату ближайшего платежа по тарифу","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-091","text":"Когда снимут деньги за следующий месяц?","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-092","text":"Какого числа у меня снимается абонплата?","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-093","text":"Число следующего списания где посмотреть?","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-094","text":"В какой день нужно оплатить абонентскую плату?","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-095","text":"До какого дня надо закинуть деньги за тариф?","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-096","text":"Когда произойдёт списание по расписанию?","scope":"motiv","intents":["charge_date"]}
+{"id":"v2-097","text":"Остатки ГБ и минут покажите, плиз","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-098","text":"Сколько ещё мобильного трафика я могу потратить?","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-099","text":"У меня гигабайты закончились или ещё есть?","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-100","text":"Сколько осталось из пакета смс на этот месяц?","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-101","text":"Глянь, не исчерпался ли пакет интернета","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-102","text":"Мне бы узнать оставшиеся минуты для звонков","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-103","text":"Трафика осталось сколько?","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-104","text":"Где посмотреть неиспользованные смски?","scope":"motiv","intents":["package_limit"]}
+{"id":"v2-105","text":"Подключите дополнительный пакет минут","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-106","text":"Можно докупить ещё два гига мобильного трафика?","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-107","text":"Добавь пакет мобильного интернета к тарифу","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-108","text":"Хочу подключить опцию для интернета","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-109","text":"Надо купить дополнительный пакет СМС","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-110","text":"Добавьте пять гигов, пожалуйста","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-111","text":"Подключи услугу переадресации вызовов","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-112","text":"Есть желание взять ещё трафика, подключите пакет","scope":"motiv","intents":["activate_service"]}
+{"id":"v2-113","text":"Глянь, сколько там рублей у меня на счёте","scope":"motiv","intents":["balance"]}
+{"id":"v2-114","text":"Что сейчас с балансом номера?","scope":"motiv","intents":["balance"]}
+{"id":"v2-115","text":"Покажите остаток денег на лицевом счёте","scope":"motiv","intents":["balance"]}
+{"id":"v2-116","text":"Деньги на симке ещё есть?","scope":"motiv","intents":["balance"]}
+{"id":"v2-117","text":"Сколько осталось на счету, уже минус?","scope":"motiv","intents":["balance"]}
+{"id":"v2-118","text":"Можно глянуть баланс номера?","scope":"motiv","intents":["balance"]}
+{"id":"v2-119","text":"Проверьте, пожалуйста, баланс моей сим-карты","scope":"motiv","intents":["balance"]}
+{"id":"v2-120","text":"Хочу увидеть сумму на мобильном счёте","scope":"motiv","intents":["balance"]}
+{"id":"v2-121","text":"Не получается дозвониться, и покажите мой баланс","scope":"motiv","intents":["no_connection","balance"]}
+{"id":"v2-122","text":"Мобила не видит сеть. А ещё сколько ГБ осталось?","scope":"motiv","intents":["no_connection","package_limit"]}
+{"id":"v2-123","text":"Покажите название текущего тарифа и дату следующего списания","scope":"motiv","intents":["tariff_info","charge_date"]}
+{"id":"v2-124","text":"Интернет отвалился, а ещё почему сняли деньги?","scope":"motiv","intents":["internet_down","dispute_charge"]}
+{"id":"v2-125","text":"Платёж не зачислили. Сколько денег сейчас на счёте?","scope":"motiv","intents":["payment_missing","balance"]}
+{"id":"v2-126","text":"Сменить тариф хочу. И отключите подписку с новостями","scope":"motiv","intents":["change_tariff","deactivate_service"]}
+{"id":"v2-127","text":"За что списали вчера, а также какой у меня тариф?","scope":"motiv","intents":["dispute_charge","tariff_info"]}
+{"id":"v2-128","text":"Мобильный интернет тормозит. И как включить раздачу интернета?","scope":"motiv","intents":["slow_internet","device_settings"]}
+{"id":"v2-129","text":"Буду в роуминге в Китае. Скажите, сколько минут осталось","scope":"motiv","intents":["roaming","package_limit"]}
+{"id":"v2-130","text":"Хочу докупить пакет ГБ, а когда снимут абонплату?","scope":"motiv","intents":["activate_service","charge_date"]}
+{"id":"v2-131","text":"Телефон украли, заблокируйте SIM. Заодно проверьте баланс","scope":"motiv","intents":["number_block","balance"]}
+{"id":"v2-132","text":"Как прописать APN? Не пришло пополнение через банк","scope":"motiv","intents":["device_settings","payment_missing"]}
+{"id":"v2-133","text":"Трафик уже кончился? Подключите мне ещё 2 ГБ","scope":"motiv","intents":["package_limit","activate_service"]}
+{"id":"v2-134","text":"Куда ушли деньги за подписку? И уберите эту подписку","scope":"motiv","intents":["dispute_charge","deactivate_service"]}
+{"id":"v2-135","text":"Вызовы сразу обрываются. Интернет еле грузит","scope":"motiv","intents":["no_connection","slow_internet"]}
+{"id":"v2-136","text":"Доброе утро!","scope":"unclear","intents":[]}
+{"id":"v2-137","text":"Спасиб, разобрался","scope":"unclear","intents":[]}
+{"id":"v2-138","text":"Эм, погоди секунду","scope":"unclear","intents":[]}
+{"id":"v2-139","text":"А как это вообще?","scope":"unclear","intents":[]}
+{"id":"v2-140","text":"Рецепт тушёной капусты есть?","scope":"off_topic","intents":[]}
+{"id":"v2-141","text":"Переведи на французский «как дела»","scope":"off_topic","intents":[]}
+{"id":"v2-142","text":"Посоветуй сериал на вечер","scope":"off_topic","intents":[]}
+{"id":"v2-143","text":"Какая столица Бразилии?","scope":"off_topic","intents":[]}
+{"id":"v2-144","text":"Соедините с живым человеком","scope":"motiv","intents":[]}
+{"id":"v2-145","text":"Платёж есть, верните случайно внесённые деньги","scope":"motiv","intents":[]}
+{"id":"v2-146","text":"Покажи список платных подписок","scope":"motiv","intents":[]}
+{"id":"v2-147","text":"Как пополнить счёт?","scope":"motiv","intents":[]}

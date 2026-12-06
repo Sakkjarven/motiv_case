@@ -107,6 +107,50 @@ async def test_mixed_symptoms_call_details_and_payment_goal():
     await dialog.say("Рассчитай сумму")
     assert dialog.reads[-1][0].refers_to == payment
     assert dialog.reads[-1][0].slots.payment_goal == "calculate_amount"
+
+
+@pytest.mark.asyncio
+async def test_call_followup_offers_human_instead_of_repeating_the_profile():
+    rows = [{"label": "Исходящие звонки", "value": "Подключены по профилю"}]
+
+    def evidence(requests, now):
+        slots = requests[0].slots
+        return EvidenceBundle(
+            missing=["network_measurement_unavailable"],
+            events=[{"type": "card", "title": "Проверка услуг связи", "rows": rows}],
+            next_step=None if slots.day and slots.call_location else NextStep(
+                kind="ask", guidance="Когда началась проблема со звонками и где она возникает?",
+                pending_kind="call_details",
+            ),
+        )
+
+    dialog = Dialog(evidence)
+    await dialog.say("Привет, беда со связью")
+    details = await dialog.say("До тещи дозвониться не могу")
+    assert dialog.reads[-1][0].slots.symptom == "outgoing"
+    assert any(event["type"] == "card" for event in details.events)
+    offer = await dialog.say("Сегодня началась, на даче я")
+    slots = dialog.reads[-1][0].slots
+    assert (slots.day, slots.call_location, slots.symptom) == ("today", "outdoors", "outgoing")
+    assert offer.outcome == "needs_input"
+    assert offer.context.pending.kind == "operator_confirmation"
+    assert [event["type"] for event in offer.events] == ["message"]
+    assert "Подключены по профилю" not in offer.events[0]["text"]
+    assert any("оператор" in button["label"].lower() for button in offer.events[0]["buttons"])
+    confirmed = await dialog.say("Да, передайте")
+    assert [event["type"] for event in confirmed.events] == ["handoff"]
+
+
+@pytest.mark.asyncio
+async def test_second_unresolved_turn_offers_operator_and_decline_closes_it():
+    dialog = Dialog()
+    await dialog.say("У меня какая-то ерунда")
+    result = await dialog.say("Опять то же самое")
+    assert result.context.pending.kind == "operator_confirmation"
+    assert [event["type"] for event in result.events] == ["message"]
+    declined = await dialog.say("Нет, спасибо")
+    assert declined.context.pending is None
+    assert not any(event["type"] == "handoff" for event in declined.events)
     assert (await dialog.say("Как списать?")).outcome == "needs_input"
     assert dialog.context.pending.kind == "payment_goal"
     await dialog.say("Оплатить абонплату")

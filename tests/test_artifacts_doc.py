@@ -331,7 +331,7 @@ async def test_incoming_calls_are_saved_immediately_and_symptom_is_not_asked_aga
 
 
 @pytest.mark.asyncio
-async def test_repeated_incoming_reply_does_not_loop_the_symptom_question():
+async def test_repeated_incoming_reply_offers_an_operator_without_transferring():
     dialog = Dialog()
     await dialog.say(NETWORK_QUESTION)
     await dialog.say(INCOMING_CALLS)
@@ -341,7 +341,9 @@ async def test_repeated_incoming_reply_does_not_loop_the_symptom_question():
     assert dialog.context.focus.slots.symptom == "incoming"
     assert "нет сети, не проходят исходящие" not in text
     assert "Что происходит" not in text
-    assert "когда" in text.casefold() or "где" in text.casefold()
+    assert "оператор" in text.casefold()
+    assert dialog.context.pending.kind == "operator_confirmation"
+    assert not any(event["type"] == "handoff" for event in result.events)
     assert result.outcome == "needs_input"
 
 

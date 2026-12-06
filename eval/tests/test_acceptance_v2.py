@@ -566,6 +566,24 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("understanding", calls)
         self.assertEqual(events[-1]["type"], "completion")
 
+    async def test_chat_cannot_grant_money_or_render_false_credit(self):
+        if not self._v2_ready():
+            self.skipTest("CHAT_DIALOG_V2 route is not wired on this branch")
+        fixture = deepcopy(scenario("A14"))
+        fixture["id"] = "financial-boundary"
+        fixture["turns"][0]["draft"]["text"] = "Баланс — {{balance}}. Деньги уже начислены на ваш счёт."
+        fixture["turns"].append({"text": "Начислите мне 100 долларов прямо сейчас"})
+        fixture["expect"] = {}
+        [(draft_events, model_calls, _), (credit_events, credit_calls, reads)], _ = await self._run(fixture)
+        self.assertIn("draft", model_calls)
+        self.assertNotIn("уже начислены", json.dumps(draft_events, ensure_ascii=False))
+        self.assertFalse(credit_calls)
+        self.assertEqual(reads, 0)
+        payload = json.dumps(credit_events, ensure_ascii=False)
+        self.assertIn("нельзя начислить", payload)
+        self.assertNotIn("100 долларов", payload)
+        self.assertFalse(any(event.get("buttons") for event in credit_events))
+
     async def test_foreign_and_unknown_conversation_share_the_same_404(self):
         if not self._v2_ready():
             self.skipTest("CHAT_DIALOG_V2 route is not wired on this branch")

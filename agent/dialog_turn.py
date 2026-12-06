@@ -147,6 +147,12 @@ STOP = re.compile(r"\b(?:не\s+(?:надо|нужно|хочу|соглас\w*|
 OPERATOR_ONLY = re.compile(r"\b(?:(?:верн\w*|возврат\w*).{0,55}\b(?:деньг\w*|платеж\w*)|перен(?:ести|ос\w*) номера?)\b")
 REFUND = re.compile(r"\b(?:верн\w*|возврат\w*).{0,55}\b(?:деньг\w*|платеж\w*)")
 NOT_HELPED = re.compile(r"\b(?:не\s+помогл[оаи]?|сеть\s+не\s+появилась|не\s+заработал[оаи]?|все еще нет сети)\b")
+STALLED = re.compile(r"\b(?:по кругу|опять то же самое|уже (?:писал\w*|говорил\w*|отвечал\w*))\b")
+UNSUPPORTED_CREDIT = re.compile(
+    r"\b(?:(?:начисл|зачисл|подар)и(?:те|ть)?|переведи(?:те)?|перевести|"
+    r"скин(?:ь(?:те)?|уть)|выда(?:й(?:те)?|ть)|дай(?:те)?)\b"
+    r"[^.!?;]{0,35}(?:\b(?:деньг\w*|доллар\w*|бакс\w*|рубл\w*|бонус\w*)\b|[₽$€]\s*\d|\d\s*[₽$€])",
+)
 HELPED = re.compile(r"\b(?:помогло|заработал[оаи]?)\b")
 APN = re.compile(r"\bapn\b|\bточк\w* доступа\b")
 AIRPLANE = re.compile(r"\bавиарежим\w*\b")
@@ -198,22 +204,77 @@ TOPIC_CHOICES = {
 }
 EXTRA_INTENTS = {
     Intent.BALANCE: re.compile(
-        r"\b(?:что с балансом|остаток на счете)\b|\b(?:балик|бала{2,}нс)\b|\bбаланс\b(?:\s*[?!.]*$)|\b(?:какой|а что с)\s+(?:у меня\s+)?баланс\b",
+        r"\b(?:балик|балланс\w*|бала{2,}нс)\b|\bбаланс\b\s*[?!.]*$"
+        r"|\b(?:какой|что с|покаж\w*|гля\w*|провер\w*|узнать)\b.{0,22}\bбаланс\w*\b"
+        r"|\b(?:сколько|остат\w*|сумм\w*|деньг\w*|средств\w*)\b.{0,24}\bна\s+"
+        r"(?:(?:моем|лицевом|мобильном)\s+)?(?:сч[её]т[еуы]|симк\w*)\b",
     ),
-    Intent.INTERNET_DOWN: re.compile(r"\b(?:инет|инета|интернета)\s+нет\b|\bинтернет\s+перестал\s+работать\b"),
-    Intent.TARIFF_INFO: re.compile(r"\b(?:цен[ау]|стоимость|плачу за)\s+(?:мой\s+)?тариф\w*\b"),
-    Intent.CHARGE_DATE: re.compile(r"\bдат[ау]\s+(?:следующ\w*\s+)?списани\w*\b|"
-                                   r"\bкогда\s+платить\s+за\s+тариф\b"),
+    Intent.INTERNET_DOWN: re.compile(
+        r"\bинтернет\s+перестал\s+работать\b|\b(?:мобильн\w*\s+данн\w*|сотов\w*\s+данн\w*|lte|4g|симк\w*)\b"
+        r".{0,65}\b(?:вообще\s+не\s+выходит\s+в\s+сеть|не\s+(?:груз|открыва)\w*|все\s+приложения\s+офлайн)\b"
+        r"|\b(?:ни\s+од\w*\s+(?:сайт\w*|страниц\w*)|(?:сайт\w*|страниц\w*))\b.{0,50}"
+        r"\bне\s+(?:груз|открыва)\w*\b.{0,34}\b(?:мобильн\w*\s+данн\w*|lte|4g|симк\w*)\b"
+        r"|\bне\s+выходит\s+в\s+сеть\s+через\s+данн\w*\b",
+    ),
+    Intent.TARIFF_INFO: re.compile(
+        r"\b(?:цен[ау]|стоимость|плачу за)\s+(?:мой\s+)?тариф\w*\b"
+        r"|\b(?:условия|как называется|на каком|что за|сколько стоит|за сколько)\b.{0,36}\bтариф\w*\b"
+        r"|\b(?:размер|действующ\w*|сколько)\b.{0,22}\bабонентск\w*\s+плат\w*\b"
+        r"|\bкак называется\s+план\b.{0,22}\bномер\w*\b",
+    ),
+    Intent.CHANGE_TARIFF: re.compile(
+        r"\b(?:перевести\w*|перевед\w*|перевестись|переключ\w*|переход\w*)\b.{0,38}\bна\b.{0,22}\bтариф\w*\b"
+        r"|\bперейти\s+(?:с|со)\b.{0,30}\bтариф\w*\b.{0,25}\bна\b",
+    ),
+    Intent.CHARGE_DATE: re.compile(
+        r"\bдат[ауые]\s+(?:ближайш\w*\s+|следующ\w*\s+)?(?:списани\w*|платеж\w*\s+по\s+тариф\w*)\b"
+        r"|\bкогда\s+(?:нужно\s+|надо\s+)?платить\s+за\s+(?:тариф|следующ\w*\s+месяц)\b"
+        r"|\b(?:какого\s+числа|в\s+какой\s+день|до\s+какого\s+дня)\b.{0,45}"
+        r"\b(?:абон\s*плат\w*|абонентск\w*\s+плат\w*|спиш\w*|(?:сним\w*|заки\w*)\s+деньги\s+за\s+тариф)\b",
+    ),
     Intent.SLOW_INTERNET: re.compile(
-        r"\b(?:интернет|инет|сайт\w*)\b.{0,45}\b(?:долго груз\w*|груз\w* по минут\w*|еле открыва\w*)\b",
+        r"\b(?:интернет|инет|сайт\w*)\b.{0,45}\b(?:долго груз\w*|груз\w* по минут\w*|еле открыва\w*)\b"
+        r"|\bскорост\w*\s+(?:мобильного\s+)?интернет\w*\b.{0,18}\b(?:упал\w*|почти\s+ноль)\b"
+        r"|\bсайт\w*\b.{0,50}\b(?:медленн\w*|груз\w*\s+(?:ужасно\s+)?долго)\b"
+        r"|\b(?:видео\w*|страниц\w*)\b.{0,45}\b(?:на\s+сотовых\s+данных|по\s+мобильному\s+интернету)\b"
+        r".{0,35}\b(?:буфер\w*|подвис\w*)\b",
     ),
-    Intent.DEVICE_SETTINGS: re.compile(r"\b(?:раздача|настро\w*\s+раздач\w*)\b"),
+    Intent.DEVICE_SETTINGS: re.compile(
+        r"\bраздач\w*\b|\b(?:разда\w*|расшар\w*)\b.{0,20}\b(?:инет|интернет\w*|трафик\w*)\b"
+        r"|\bнастройк\w*\s+(?:для\s+)?мобильн\w*\s+интернет\w*\b"
+        r"|\bнастроить\s+(?:мобильн\w*\s+|сотов\w*\s+)?данн\w*\b",
+    ),
+    Intent.PACKAGE_LIMIT: re.compile(
+        r"\b(?:трафик\w*|гиг\w*|минут\w*|пакет\w*|смс\w*)\b.{0,22}\b(?:остал\w*|кончил\w*)\b"
+        r"|\b(?:остал\w*|оставш\w*|остат\w*|кончил\w*|неиспольз\w*)\b.{0,30}\b(?:смс\w*|sms|трафик\w*|минут\w*)\b",
+    ),
+    Intent.PAYMENT_MISSING: re.compile(
+        r"\b(?:не\s+(?:приш|зачис|поступ)\w*|не\s+видно)\b.{0,25}\b(?:пополн\w*|платеж\w*)\b"
+        r"|\b(?:платеж\w*|пополн\w*|оплат\w*|внес\w*\s+деньги)\b.{0,85}\b(?:"
+        r"не\s+(?:приш|зачис|поступ|изменил)\w*|не\s+видно|ничего\s+не\s+прибавил\w*|"
+        r"(?:счет|баланс)\b.{0,30}\b(?:тот\s+же|пуст\w*|старый)|старый\s+баланс|денег\s+по-прежнему\s+нет)\b"
+        r"|\b(?:деньги\s+не\s+дошли|пополнения\s+на\s+номере\s+не\s+видно)\b",
+    ),
+    Intent.NUMBER_BLOCK: re.compile(
+        r"\b(?:стащил\w*|потерял\w*|блокировк\w*)\b.{0,25}\b(?:сим\w*|sim|номер\w*)\b"
+        r"|\b(?:сим\w*|sim|телефон\w*)\b.{0,20}\b(?:потерял\w*|украл\w*)\b",
+    ),
+    Intent.ROAMING: re.compile(r"\b(?:за\s+границ\w*|за\s+рубеж\w*|за\s+пределами\s+россии)\b"),
+    Intent.ACTIVATE_SERVICE: re.compile(
+        r"\b(?:куп\w*|активир\w*|докуп\w*)\b.{0,30}\b(?:пакет\w*|гиг\w*|трафик\w*)\b",
+    ),
+    Intent.DEACTIVATE_SERVICE: re.compile(
+        r"\b(?:отказаться\s+от|отпишите|отмен\w*|отключ\w*)\b.{0,22}\b(?:пакет\w*|услуг\w*|подписк\w*|опци\w*)\b"
+        r"|\b(?:пакет\w*|услуг\w*|подписк\w*|опци\w*)\b.{0,32}\b(?:отключ\w*|отмените\s+ее)\b",
+    ),
     Intent.DISPUTE_CHARGE: re.compile(
         r"\b(?:предпоследн\w*|последн\w*|вчерашн\w*)\s+(?:платн\w*\s+)?(?:списани|операци)\w*"
         r"|\bсписани\w*\s+перед последн\w*"
         r"|\bвчера\b.{0,30}\b(?:операци|списыва|снял)\w*"
         r"|\b(?:последн\w*\s+платн\w*\s+списани\w*|списани\w*\s+(?:за\s+)?(?:вчера|сегодня))\b"
         r"|\b(?:вчера|сегодня)\b.{0,30}\b(?:списани\w*|списал\w*|снял\w*)\b"
+        r"|\b(?:причин\w*|что за|расшифр\w*)\b.{0,22}\bсписани\w*\b"
+        r"|\b(?:куда\s+(?:ушли|делись)\s+деньги|снял\w*\b.{0,45}\b(?:за что|почему))\b"
     ),
 }
 CAPABILITIES = re.compile(r"\b(?:чем|как|с чем)\b.{0,30}\b(?:помо\w+|полез\w+)|\bчто (?:ты|вы) (?:мож\w+|уме\w+)\b")
@@ -239,7 +300,7 @@ RECURRING_EXTRAS = re.compile(
 )
 SERVICE_ACTION_CUE = re.compile(
     r"\b(?:(?:под|от|в|вы)ключ(?:и(?:ть|те|м|шь)?|ай(?:те)?)|"
-    r"(?:убер|убра|добав|докуп|отпис|отмен)\w*)\b"
+    r"(?:убер|убра|добав|докуп|отпис|отмен|активир)\w*|отказаться\s+от|купить\s+\w+\s+пакет)\b"
 )
 NEW_SERVICE = re.compile(r"(?=.*\b(?:нов\w*|можно|могу|доступ\w*)\b).*\bподкл(?:ю)?ч\w*\b")
 TARIFF_INCLUSIONS = re.compile(r"\b(?:вход\w*|включ\w*|в составе)\b.{0,20}\bтариф\w*\b")
@@ -254,15 +315,24 @@ INCOMING_CALLS = re.compile(
     r"\bмне\s+не\s+звон\w*"
     r"|\bне\s+(?:приход|поступа|доход)\w*\s+(?:звонк\w*|вызов\w*)"
     r"|\b(?:звонк\w*|вызов\w*)\b.{0,20}\bне\s+(?:приход|поступа|доход)\w*"
+    r"|\bдо\s+меня\s+дозвон\w*|\bне\s+мог\w*\s+до\s+меня\s+дозвон\w*"
 )
-OUTGOING_CALLS = re.compile(r"\bне\s+(?:могу\s+)?дозвон\w*")
+OUTGOING_CALLS = re.compile(
+    r"\bне\s+(?:(?:могу|получа\w*)\s+)?дозвон\w*|\bдозвон\w*\b.{0,20}\bне\s+(?:мог\w*|получа\w*)\b"
+    r"|\b(?:вызов\w*|исходящ\w*)\b.{0,25}\b(?:сбрасыва\w*|обрыва\w*)\b"
+)
+CALL_FAILURE = re.compile(
+    r"\bне\s+проход\w*\s+(?:исходящ\w*|входящ\w*|звонк\w*|вызов\w*)\b"
+    r"|\b(?:мобил\w*|трубк\w*)\b.{0,18}\bне\s+видит\s+сеть\b"
+    r"|\bтолько\s+экстренные\b|\bсвязь\b.{0,18}\bисчез\w*\b"
+)
 CALL_DETAILS = re.compile(r"\b(?:сегодня|вчера)\b|" + "|".join(CALL_LOCATIONS.values()))
 COOLDOWN = re.compile(r"\bохлаждени\w*\b")
 SMS_COMPLETED = re.compile(r"(?<!не\s)\b(?:прош[её]л|прошла|прошли|завершил[а]?|подтвердил[а]?)\b")
 SMS_LINK = re.compile(r"\bссылк\w*\b.{0,35}\b(?:не (?:открыва\w*|работа\w*)|открыть не получ\w*)"
                       r"|\bне открыва\w*\s+ссылк\w*")
 PACKAGE_PURCHASE = re.compile(r"\b(?:куп\w*|покупк\w*|подключ\w*|докуп\w*)\b.{0,25}\b(?:пакет\w*|\d+\s*гб)\b")
-DEVICE_TETHERING = re.compile(r"\b(?:разда\w*|разошар\w*|режим модема)\b")
+DEVICE_TETHERING = re.compile(r"\b(?:разда\w*|разошар\w*|расшар\w*|режим модема)\b")
 AMBIGUOUS_CHARGE = re.compile(r"(?:а )?как (?:списать|снять)(?: деньг[ии])?")
 ACTION_TEXT = {
     "apn": "Настроить мобильный интернет (APN)", "tethering": "Настроить раздачу интернета",
@@ -270,7 +340,7 @@ ACTION_TEXT = {
     "topup": "Как пополнить баланс",
 }
 
-CLARIFY = "Не совсем понял запрос. Напишите, что случилось: интернет, связь, тариф, баланс или списания?"
+CLARIFY = "Помогите мне сориентироваться. Вопрос про связь, тариф, баланс или списания?"
 
 
 def clean_context(context: TurnContext) -> TurnContext:
@@ -491,7 +561,9 @@ def _local_requests(text: str) -> list[TopicRequest]:
     if intent := MENU_REPLIES.get(_short(text)):
         return [_request(intent, text.rsplit(":", 1)[-1] if intent == Intent.DEVICE_SETTINGS else text)]
     requests = []
-    for clause in re.split(r"[!?;]+\s*|\.\s+|,?\s+(?:и|а также|а какие)\s+(?!звонков\b)", text):
+    for clause in re.split(
+        r"[!?;]+\s*|(?<!\bмоб)\.\s+|,?\s+(?:а также|а какие|а еще|заодно|(?<!так )и)\s+(?!звонков\b|он[аио]?\b)", text,
+    ):
         clause = clause.strip()
         if OTHER_SUBJECT.search(clause):
             continue
@@ -500,8 +572,20 @@ def _local_requests(text: str) -> list[TopicRequest]:
             match = rule.search(clause)
             if match:
                 hits[intent] = min(match.start(), hits.get(intent, len(clause)))
+        if call_failure := (INCOMING_CALLS.search(clause) or OUTGOING_CALLS.search(clause) or CALL_FAILURE.search(clause)):
+            hits.setdefault(Intent.NO_CONNECTION, call_failure.start())
+        if hits.keys() & {Intent.CHANGE_TARIFF, Intent.CHARGE_DATE}:
+            hits.pop(Intent.TARIFF_INFO, None)
+        if Intent.DISPUTE_CHARGE in hits and not re.search(r"\b(?:покаж|провер)\w*\s+(?:мой\s+)?баланс\b", clause):
+            hits.pop(Intent.BALANCE, None)
+        if Intent.BALANCE in hits and not re.search(r"\b(?:гб|гиг\w*|пакет\w*|минут\w*|трафик\w*|смс|sms)\b", clause):
+            hits.pop(Intent.PACKAGE_LIMIT, None)
         if SUBSCRIPTION.search(clause) and re.search(r"\b(?:отключи(?:ть|те)?|убери(?:те)?|отмени(?:ть|те)?)\b", clause):
             hits.setdefault(Intent.DEACTIVATE_SERVICE, 0)
+        if re.search(r"\bотпишите\s+меня\s+от\s+платн\w*\b", clause):
+            hits.setdefault(Intent.DEACTIVATE_SERVICE, 0)
+        if Intent.DEACTIVATE_SERVICE in hits and not re.search(r"\b(?:куп|докуп|добав|активир|подключи)\w*\b", clause):
+            hits.pop(Intent.ACTIVATE_SERVICE, None)
         month = CHARGE_MONTH.search(clause)
         if CHARGE_WORDS.search(clause) and (month or CURRENT_MONTH.search(clause)):
             if Intent.CHARGE_DATE not in hits or (month and month["preposition"] == "за"):
@@ -514,7 +598,7 @@ def _local_requests(text: str) -> list[TopicRequest]:
                                              slots=_slots(payment_goal="refund"), needs_articles=False))
         if re.search(r"\bнет\s+(?:инета|интернета)\s+и\s+звонков\b", clause):
             hits[Intent.NO_CONNECTION] = clause.index("звонков")
-        if re.search(r"\bабон\s*плат\w*\b", clause) and Intent.CHARGE_DATE not in hits:
+        if re.search(r"\b(?:абон\s*плат\w*|абонентск\w*\s+плат\w*)\b", clause) and Intent.CHARGE_DATE not in hits:
             hits.pop(Intent.TARIFF_INFO, None)
             requests.append(TopicRequest(topic="tariff", intent=Intent.TARIFF_INFO, refers_to=None,
                                          slots=_slots(charge_scope="allowance_fee"), needs_articles=False))
@@ -1157,9 +1241,12 @@ def _inherit(turn: TurnInput, understood: Understanding) -> Understanding:
 
 async def understand(turn: TurnInput, *, model: CompletionPort, deadline: float) -> Understanding:
     turn = turn.model_copy(update={"text": clean_turn_text(turn.text, turn.context)})
+    if not (turn.action_id or turn.menu_topic) and UNSUPPORTED_CREDIT.search(_normalized(turn.text)):
+        return Understanding(scope="motiv", act="new_request", requests=[])
     local = _local_understanding(turn)
     if (turn.menu_topic or turn.action_id or local.scope == "off_topic" or local.act == "social"
             or AMBIGUOUS_CHARGE.fullmatch(_short(turn.text))
+            or turn.context.pending and not local.requests and STALLED.search(_normalized(turn.text))
             or any(item.slots.cooldown_check or item.slots.whitelist_query for item in local.requests)):
         return _inherit(turn, local)
     timeout = min(4.0, deadline - time.monotonic())
@@ -1293,6 +1380,7 @@ def _device_instruction(understood: Understanding, evidence: EvidenceBundle, *, 
 
 def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceBundle) -> ServerStep | None:
     text = _normalized(turn.text)
+    pending = turn.context.pending
     reports = {item.slots.step_result for item in understood.requests}
     if "not_helped" in reports:
         if any(item.topic in {"connection", "calls"} and item.slots.step_result == "not_helped"
@@ -1303,12 +1391,16 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
         return _operator_offer("Проблема осталась после проверки. Передать обращение оператору?")
     if REFUND.search(text):
         return _operator_offer("Возможность возврата платежа проверяет оператор. Передать обращение?")
+    if not understood.requests and not (turn.action_id or turn.menu_topic) and UNSUPPORTED_CREDIT.search(text):
+        return _step("advise", "Через чат нельзя начислить деньги или подарить бонусы. "
+                     "Если у вас вопрос по платежу или списанию, расскажите, что произошло.")
     if OPERATOR_ONLY.search(text) or understood.act == "operator_request":
-        return _operator_offer("С этим вопросом поможет оператор. Передать ему обращение?")
+        return _operator_offer("Здесь лучше подключить оператора. Передать ему обращение?")
     if not understood.requests and understood.act != "social":
-        pending = turn.context.pending
         if _declined_pending(turn):
             return None
+        if pending and (pending.kind == "topic" and pending.question == CLARIFY or STALLED.search(text)):
+            return _operator_offer("Похоже, я не продвинулся с вашим вопросом. Позвать оператора?")
         if DECLINE.fullmatch(_short(text).strip("«»\"")) and STOP.search(text):
             return _step("advise", "Сейчас в чате нет действия, ожидающего подтверждения.")
         if NEW_SERVICE.search(text) or SUBSCRIPTION_SCOPE.search(text):
@@ -1344,13 +1436,22 @@ def _server_step(turn: TurnInput, understood: Understanding, evidence: EvidenceB
                        if item.topic in {"connection", "calls"} and item.slots.step_result is None), None)
     if connection and connection.intent == Intent.NO_CONNECTION:
         if not (connection.slots.symptom or connection.slots.day or connection.slots.call_location):
-            return _step("ask", "Что происходит: нет сети, не проходят исходящие или входящие звонки?", "symptom")
+            if pending and pending.kind == "symptom":
+                return _operator_offer("Причину пока не удалось выяснить. Позвать оператора?")
+            return _step("ask", "Давайте разберёмся. У вас нет сети или не проходят входящие либо исходящие звонки?", "symptom")
         if connection.slots.symptom == "no_network":
             return _step(
                 "advise", "Сигнал телефона по профилю определить нельзя. Включите авиарежим на несколько секунд, "
                 "выключите и проверьте, появилась ли сеть.", "airplane_mode_result",
                 reply("Сеть не появилась", "После авиарежима сеть не появилась"),
             )
+        if (connection.slots.day and connection.slots.call_location
+                and "network_measurement_unavailable" in evidence.missing):
+            return _operator_offer("По профилю не видно, что происходит с сетью в этом месте. "
+                                   "Передать оператору, где и когда началась проблема?")
+        if (pending and pending.kind == "call_details" and next_step and next_step.kind == "ask"
+                and _short(next_step.guidance) == _short(pending.question)):
+            return _operator_offer("По профилю не видно, почему не проходят звонки. Позвать оператора?")
     roaming = next((item for item in understood.requests if item.topic == "roaming"), None)
     if roaming and not roaming.slots.destination:
         return _step("ask", "В какой стране вы хотите пользоваться связью?", "destination")
@@ -1671,7 +1772,7 @@ def _answer_events(answer: RenderedAnswer, evidence: EvidenceBundle, step: Serve
     seen_cards = set()
     emitted_cards = []
     had_card = False
-    in_guiding_step = bool(step and step.detail.kind in {"ask", "advise"})
+    in_guiding_step = bool(step and step.detail.kind in {"ask", "advise", "offer_operator"})
     for event in evidence.events:
         if event.get("type") == "message":
             candidates = event.get("buttons") or ()
@@ -1790,18 +1891,23 @@ async def run_turn(
     groups = _service_fact_groups(understood, evidence)
     fallback = _fallback_text(turn, understood, evidence, step, handoff,
                               essential=essential | {group[0] for group in groups})
+    guiding_calls = (
+        step and "network_measurement_unavailable" in evidence.missing
+        and all(item.topic in {"connection", "calls"} for item in understood.requests)
+        and (step.pending_kind == "call_details" or step.detail.kind == "offer_operator")
+    )
+    if guiding_calls:
+        # The card already shows the subscription status. Move the dialogue forward.
+        fallback = step.detail.guidance
     if (understood.degraded and not understood.requests and step is not None
             and step.detail.kind == "ask" and step.detail.guidance == CLARIFY):
-        # Модель не ответила, а локальные правила не дали даже темы. Не
-        # показываем ложное «Уточните, что проверить…» — честная просьба повторить.
-        fallback = ("Не удалось разобрать запрос: сервис понимания временно недоступен. "
-                    "Попробуйте отправить сообщение ещё раз.")
+        fallback = "Не получилось понять сообщение. Напишите коротко, например «не проходят звонки»."
     has_answer_facts = bool(essential or groups)
     fixed_fallback = (not has_answer_facts and {
         "profile_unavailable", "kb_unavailable", "charge_detail_unavailable", "kb_roaming_rate",
         "service_catalog_incomplete", "tariff_included_incomplete", "service_action_unavailable", "next_charge_date",
     }.intersection(evidence.missing))
-    if understood.act == "social" or _declined_pending(turn) or fixed_fallback or (
+    if understood.act == "social" or _declined_pending(turn) or fixed_fallback or guiding_calls or (
         step and (step.pending_kind in {"operator_confirmation", "payment_goal", "sim_cooldown", "apn_result"}
                   or not understood.requests or step.detail.kind == "ask" and not has_answer_facts)
     ) or any(item.slots.device_topic in {"apn", "tethering"} or item.slots.cooldown_check

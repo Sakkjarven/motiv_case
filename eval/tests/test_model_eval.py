@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import time
 import unittest
 from unittest.mock import patch
@@ -10,10 +11,28 @@ from agent import model_client
 from agent.intent_classifier import BOUNDARY_TEXT, Intent, IntentClassifier, Scope
 from agent.model_client import Completion, TokenUsage
 from eval.probe import measure_turn
-from eval.run import compare_intents, cost_summary, label_scores, read_rows, DATA, score_chat
+from eval.run import compare_intents, cost_summary, evaluate_v2_intents, label_scores, read_rows, DATA, score_chat
 
 
 class IntentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_v2_synthetic_holdout_is_disjoint_and_above_target(self):
+        def normalized(text):
+            return " ".join(re.findall(r"\w+", text.casefold().replace("ё", "е")))
+
+        holdout = read_rows(DATA / "v2-holdout.jsonl")
+        train_texts = {normalized(row["text"]) for split in ("tune", "holdout", "v2-dev")
+                       for row in read_rows(DATA / f"{split}.jsonl")}
+        holdout_texts = {normalized(row["text"]) for row in holdout}
+        self.assertEqual(len(holdout_texts), len(holdout))
+        self.assertFalse(holdout_texts & train_texts)
+        self.assertTrue(any(len(row["intents"]) > 1 for row in holdout))
+        self.assertTrue(any(not row["intents"] for row in holdout))
+        result = await evaluate_v2_intents(holdout)
+        self.assertEqual(result["provider_attempts"], 0)
+        self.assertEqual({label for label, item in result["quality"]["per_intent"].items() if item["support"] >= 6},
+                         {item.value for item in Intent})
+        self.assertGreater(result["quality"]["macro_f1"], 0.85)
+
     async def test_confirmation_and_billing_values_are_not_generated_by_model(self):
         async def predict(_messages):
             return Completion(

@@ -4,14 +4,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import math
+import sys
 import time
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
 from agent.intent_classifier import Intent, IntentClassifier
-from agent.model_client import check_configuration
+from agent.model_client import ModelError, check_configuration, complete
 
 DATA = Path(__file__).with_name("data")
 MILLION = Decimal(1_000_000)
@@ -58,7 +60,8 @@ def label_scores(cases: list[dict], predictions: list[dict]) -> dict:
             tp += actual and predicted
             fp += not actual and predicted
             fn += actual and not predicted
-        stats[value.value] = {"support": support, "f1": ratio(2 * tp, 2 * tp + fp + fn)}
+        stats[value.value] = {"support": support, "precision": ratio(tp, tp + fp),
+                              "recall": ratio(tp, support), "f1": ratio(2 * tp, 2 * tp + fp + fn)}
     # All 15 classes belong to the macro average; missing classes count as 0.
     return {
         "macro_f1": round(sum(item["f1"] or 0 for item in stats.values()) / len(Intent), 6),
@@ -186,6 +189,44 @@ async def compare_intents(
     }
 
 
+async def evaluate_v2_intents(cases: list[dict], *, live: bool = False) -> dict:
+    from agent.dialog_contracts import TurnContext, TurnInput
+    from agent.dialog_turn import understand
+
+    attempts = 0
+    usable_turns = 0
+
+    async def model(messages, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if not live:
+            raise ModelError("network_error", "Offline evaluation")
+        return await complete(messages, **kwargs)
+
+    predictions = []
+    for case in cases:
+        attempts_before = attempts
+        turn = TurnInput(text=case["text"], context=TurnContext(history=case.get("history", [])),
+                         menu_topic=case.get("topic"), action_id=case.get("action_id"))
+        result = await understand(turn, model=model, deadline=time.monotonic() + 4)
+        usable_turns += attempts > attempts_before and not result.degraded
+        predictions.append({"scope": result.scope,
+                            "intents": sorted({item.intent.value for item in result.requests if item.intent})})
+    quality = label_scores(cases, predictions)
+    # Scope tags are useful for inspecting the corpus but the closed-set metric
+    # evaluates only the 15 intents. V2 and the legacy classifier use different scopes.
+    quality.pop("scope_accuracy")
+    return {
+        "quality": quality,
+        "provider_verified": usable_turns > 0 if live else None,
+        "provider_attempts": attempts if live else 0,
+        "usable_provider_turns": usable_turns if live else 0,
+        "mistakes": [{"id": case["id"], "expected": case["intents"], "predicted": predicted["intents"]}
+                     for case, predicted in zip(cases, predictions, strict=True)
+                     if set(case["intents"]) != set(predicted["intents"])],
+    }
+
+
 def _numeric_match(answer: list[str], allowed: list[str]) -> int:
     accepted = {Decimal(value.replace(",", ".")) for value in allowed}
     return sum(Decimal(value.replace(",", ".")) in accepted for value in answer)
@@ -290,8 +331,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     intent = sub.add_parser("intent")
-    intent.add_argument("--split", choices=["tune", "holdout"], default="holdout")
-    intent.add_argument("--mode", choices=["rules", "llm"], default="rules")
+    intent.add_argument("--split", choices=["tune", "holdout", "v2-dev", "v2-holdout"], default="holdout")
+    intent.add_argument("--mode", choices=["rules", "llm", "v2-offline", "v2-live"], default="rules")
+    intent.add_argument("--require-f1-above", type=float)
     intent.add_argument("--output", type=Path)
     compare = sub.add_parser("compare")
     compare.add_argument("--split", choices=["tune", "holdout"], default="holdout")
@@ -303,6 +345,9 @@ def main() -> None:
     chat.add_argument("--prices", type=Path)
     chat.add_argument("--output", type=Path)
     args = parser.parse_args()
+    threshold = getattr(args, "require_f1_above", None)
+    if threshold is not None and not 0 <= threshold < 1:
+        parser.error("--require-f1-above must be in [0, 1)")
     try:
         if args.command in {"intent", "compare"}:
             cases = read_rows(DATA / f"{args.split}.jsonl")
@@ -312,9 +357,14 @@ def main() -> None:
                 report.update(asyncio.run(compare_intents(cases)))
             else:
                 report["mode"] = args.mode
-                if args.mode == "llm":
+                if args.mode in {"llm", "v2-live"}:
                     check_configuration()
-                report.update(asyncio.run(evaluate_intents(cases, args.mode)))
+                if args.mode.startswith("v2-"):
+                    if args.mode == "v2-offline":
+                        logging.getLogger("agent.dialog_turn").setLevel(logging.ERROR)
+                    report.update(asyncio.run(evaluate_v2_intents(cases, live=args.mode == "v2-live")))
+                else:
+                    report.update(asyncio.run(evaluate_intents(cases, args.mode)))
         else:
             report = {"source": args.source, "environment": args.environment}
             report.update(score_chat(read_rows(DATA / "scenarios.jsonl"), read_rows(args.observations), load_prices(args.prices)))
@@ -327,6 +377,11 @@ def main() -> None:
         print(output, end="")
     if report.get("provider_verified") is False:
         parser.exit(3, "Ни один вызов модели не дал валидную классификацию. См. provider_statuses.\n")
+    if threshold is not None:
+        score = report["quality"]["macro_f1"]
+        print(f"Macro-F1: {score:.6f} (n={report['n']})", file=sys.stderr)
+        if score <= threshold:
+            parser.exit(4, f"Required Macro-F1 > {threshold}.\n")
 
 
 if __name__ == "__main__":

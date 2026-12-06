@@ -39,10 +39,14 @@ jobs:
         run: python -m pytest -c agent/pytest.ini -q eval/tests/test_acceptance_v2.py::V2RouteTests
       - name: Run the offline holdout
         run: python -m eval.run intent --mode rules --split holdout --output offline-holdout.json
+      - name: Require V2 holdout Macro-F1 above 0.85
+        run: python -m eval.run intent --mode v2-offline --split v2-holdout --require-f1-above 0.85 --output v2-holdout.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: offline-holdout
-          path: offline-holdout.json
+          path: |
+            offline-holdout.json
+            v2-holdout.json
           if-no-files-found: error
 
   gigachat-smoke:

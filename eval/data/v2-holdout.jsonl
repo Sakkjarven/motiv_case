@@ -1,0 +1,110 @@
+{"id":"hold-v2-001","text":"После перезагрузки нет доступа в интернет через мобильную сеть","scope":"motiv","intents":["internet_down"]}
+{"id":"hold-v2-002","text":"Обновил телефон и теперь не работает мобильный интернет","scope":"motiv","intents":["internet_down"]}
+{"id":"hold-v2-003","text":"По мобильным данным вообще не открывается браузер","scope":"motiv","intents":["internet_down"]}
+{"id":"hold-v2-004","text":"Пропал инет на симке после выхода из дома","scope":"motiv","intents":["internet_down"]}
+{"id":"hold-v2-005","text":"Уже два часа ни один сайт не грузится через LTE","scope":"motiv","intents":["internet_down"]}
+{"id":"hold-v2-006","text":"За городом телефон показывает 4G, но интернета нет","scope":"motiv","intents":["internet_down"]}
+{"id":"hold-v2-007","text":"Напомни, что за тариф у меня действует","scope":"motiv","intents":["tariff_info"]}
+{"id":"hold-v2-008","text":"Подскажите название тарифа по моему номеру","scope":"motiv","intents":["tariff_info"]}
+{"id":"hold-v2-009","text":"Хочу посмотреть условия своего тарифа","scope":"motiv","intents":["tariff_info"]}
+{"id":"hold-v2-010","text":"А сколько стоит мой тариф в месяц?","scope":"motiv","intents":["tariff_info"]}
+{"id":"hold-v2-011","text":"Забыла название текущего тарифа, где оно указано?","scope":"motiv","intents":["tariff_info"]}
+{"id":"hold-v2-012","text":"Интересует размер абонентской платы по моему тарифу","scope":"motiv","intents":["tariff_info"]}
+{"id":"hold-v2-013","text":"Можно проверить связь? Исходящие постоянно обрываются","scope":"motiv","intents":["no_connection"]}
+{"id":"hold-v2-014","text":"Телефон пишет только экстренные, позвонить не могу","scope":"motiv","intents":["no_connection"]}
+{"id":"hold-v2-015","text":"Муж говорит, что не может до меня дозвониться","scope":"motiv","intents":["no_connection"]}
+{"id":"hold-v2-016","text":"Набираю номер, а вызов мгновенно сбрасывается","scope":"motiv","intents":["no_connection"]}
+{"id":"hold-v2-017","text":"Звонки не проходят из офиса, интернет есть","scope":"motiv","intents":["no_connection"]}
+{"id":"hold-v2-018","text":"Мобильная сеть пропала после того, как вышла из лифта","scope":"motiv","intents":["no_connection"]}
+{"id":"hold-v2-019","text":"Можно расшифровать списания за сегодня?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"hold-v2-020","text":"За что сняли 47 рублей с моего номера?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"hold-v2-021","text":"В выписке списание за услугу, объясните за какую","scope":"motiv","intents":["dispute_charge"]}
+{"id":"hold-v2-022","text":"Из-за чего списали деньги под утро?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"hold-v2-023","text":"Сняли деньги с номера без уведомления, почему?","scope":"motiv","intents":["dispute_charge"]}
+{"id":"hold-v2-024","text":"Посмотрите, за что было последнее списание","scope":"motiv","intents":["dispute_charge"]}
+{"id":"hold-v2-025","text":"Мой платёж через банкомат не пришёл на номер","scope":"motiv","intents":["payment_missing"]}
+{"id":"hold-v2-026","text":"Пополнение было успешным, а счёт не изменился","scope":"motiv","intents":["payment_missing"]}
+{"id":"hold-v2-027","text":"Деньги с карты ушли, но платёж на телефон не поступил","scope":"motiv","intents":["payment_missing"]}
+{"id":"hold-v2-028","text":"Не зачислилось пополнение через приложение банка","scope":"motiv","intents":["payment_missing"]}
+{"id":"hold-v2-029","text":"Позавчера пополнила баланс, а денег по-прежнему нет","scope":"motiv","intents":["payment_missing"]}
+{"id":"hold-v2-030","text":"Оплатил номер через приложение, до сих пор висит старый баланс","scope":"motiv","intents":["payment_missing"]}
+{"id":"hold-v2-031","text":"Как заблокировать симку до завтра?","scope":"motiv","intents":["number_block"]}
+{"id":"hold-v2-032","text":"Срочно, телефон украли в автобусе","scope":"motiv","intents":["number_block"]}
+{"id":"hold-v2-033","text":"Потерялась симка, нужно отрубить мой номер","scope":"motiv","intents":["number_block"]}
+{"id":"hold-v2-034","text":"Пожалуйста, снимите блокировку с SIM","scope":"motiv","intents":["number_block"]}
+{"id":"hold-v2-035","text":"На время поездки хочу заблокировать номер","scope":"motiv","intents":["number_block"]}
+{"id":"hold-v2-036","text":"Хочу разблокировать сим-карту, телефон уже у меня","scope":"motiv","intents":["number_block"]}
+{"id":"hold-v2-037","text":"Инет вечером стал очень медленным","scope":"motiv","intents":["slow_internet"]}
+{"id":"hold-v2-038","text":"Данные идут, но интернет грузит буквально по минуте","scope":"motiv","intents":["slow_internet"]}
+{"id":"hold-v2-039","text":"Видеозвонок по мобильному интернету постоянно подвисает из-за скорости","scope":"motiv","intents":["slow_internet"]}
+{"id":"hold-v2-040","text":"Моб. интернет еле открывает даже ленту","scope":"motiv","intents":["slow_internet"]}
+{"id":"hold-v2-041","text":"Сайты через симку работают, но грузятся ужасно долго","scope":"motiv","intents":["slow_internet"]}
+{"id":"hold-v2-042","text":"Скорость интернета упала, фильмы теперь буферятся","scope":"motiv","intents":["slow_internet"]}
+{"id":"hold-v2-043","text":"Хочу сменить план на тариф с большим количеством минут","scope":"motiv","intents":["change_tariff"]}
+{"id":"hold-v2-044","text":"Планирую поменять тариф на семейный","scope":"motiv","intents":["change_tariff"]}
+{"id":"hold-v2-045","text":"Подскажите, как переключить тариф на номере","scope":"motiv","intents":["change_tariff"]}
+{"id":"hold-v2-046","text":"Как перевестись на более дешёвый тариф?","scope":"motiv","intents":["change_tariff"]}
+{"id":"hold-v2-047","text":"Что нужно, чтобы перейти на другой тариф?","scope":"motiv","intents":["change_tariff"]}
+{"id":"hold-v2-048","text":"Помогите выбрать новый тариф для телефона","scope":"motiv","intents":["change_tariff"]}
+{"id":"hold-v2-049","text":"Пожалуйста, уберите подписку на погоду","scope":"motiv","intents":["deactivate_service"]}
+{"id":"hold-v2-050","text":"Можно отключить ненужный пакет минут?","scope":"motiv","intents":["deactivate_service"]}
+{"id":"hold-v2-051","text":"Больше не хочу платить за эту подписку, отмените её","scope":"motiv","intents":["deactivate_service"]}
+{"id":"hold-v2-052","text":"Отключите услугу «Знакомства»","scope":"motiv","intents":["deactivate_service"]}
+{"id":"hold-v2-053","text":"Уберите мелодию вместо гудка с моего номера","scope":"motiv","intents":["deactivate_service"]}
+{"id":"hold-v2-054","text":"Где отказаться от платного пакета уведомлений?","scope":"motiv","intents":["deactivate_service"]}
+{"id":"hold-v2-055","text":"Интересует стоимость мобильного интернета в роуминге","scope":"motiv","intents":["roaming"]}
+{"id":"hold-v2-056","text":"Лечу в ОАЭ, как будет работать связь?","scope":"motiv","intents":["roaming"]}
+{"id":"hold-v2-057","text":"Какие цены на входящие в роуминге в Таиланде?","scope":"motiv","intents":["roaming"]}
+{"id":"hold-v2-058","text":"Нужны правила связи за рубежом на моей симке","scope":"motiv","intents":["roaming"]}
+{"id":"hold-v2-059","text":"Хотим созваниваться в поездке по Абхазии, какие условия?","scope":"motiv","intents":["roaming"]}
+{"id":"hold-v2-060","text":"Как узнать расценки роуминга в Беларуси?","scope":"motiv","intents":["roaming"]}
+{"id":"hold-v2-061","text":"Где посмотреть APN, чтобы ввести вручную?","scope":"motiv","intents":["device_settings"]}
+{"id":"hold-v2-062","text":"Надо настроить мобильный интернет на новом айфоне","scope":"motiv","intents":["device_settings"]}
+{"id":"hold-v2-063","text":"Подскажите, как включить раздачу на ноутбук","scope":"motiv","intents":["device_settings"]}
+{"id":"hold-v2-064","text":"Как прописать точку доступа на смартфоне?","scope":"motiv","intents":["device_settings"]}
+{"id":"hold-v2-065","text":"Покажите, где найти режим модема","scope":"motiv","intents":["device_settings"]}
+{"id":"hold-v2-066","text":"Как настроить, чтобы раздавать интернет с SIM?","scope":"motiv","intents":["device_settings"]}
+{"id":"hold-v2-067","text":"На какую дату назначено ближайшее списание?","scope":"motiv","intents":["charge_date"]}
+{"id":"hold-v2-068","text":"Какого числа снимают деньги за тариф?","scope":"motiv","intents":["charge_date"]}
+{"id":"hold-v2-069","text":"Когда надо платить за следующий месяц по моему тарифу?","scope":"motiv","intents":["charge_date"]}
+{"id":"hold-v2-070","text":"Хочу узнать дату списания абонентской платы","scope":"motiv","intents":["charge_date"]}
+{"id":"hold-v2-071","text":"В какой день спишут абонплату с номера?","scope":"motiv","intents":["charge_date"]}
+{"id":"hold-v2-072","text":"Посмотреть бы дату следующего списания за тариф","scope":"motiv","intents":["charge_date"]}
+{"id":"hold-v2-073","text":"Какой у меня остаток пакета минут на сегодня?","scope":"motiv","intents":["package_limit"]}
+{"id":"hold-v2-074","text":"Гигов сколько осталось до конца месяца?","scope":"motiv","intents":["package_limit"]}
+{"id":"hold-v2-075","text":"Где проверить, кончился ли трафик?","scope":"motiv","intents":["package_limit"]}
+{"id":"hold-v2-076","text":"Покажи остаток минут и интернет-пакета","scope":"motiv","intents":["package_limit"]}
+{"id":"hold-v2-077","text":"Сколько ещё можно отправить СМС из пакета?","scope":"motiv","intents":["package_limit"]}
+{"id":"hold-v2-078","text":"Остались минуты на разговоры или пакет уже исчерпан?","scope":"motiv","intents":["package_limit"]}
+{"id":"hold-v2-079","text":"Пожалуйста, подключите пакет из десяти гигабайт","scope":"motiv","intents":["activate_service"]}
+{"id":"hold-v2-080","text":"Хочу докупить трафик сверх пакета","scope":"motiv","intents":["activate_service"]}
+{"id":"hold-v2-081","text":"Добавьте пакет СМС к моему тарифу","scope":"motiv","intents":["activate_service"]}
+{"id":"hold-v2-082","text":"Мне нужна переадресация, подключите услугу","scope":"motiv","intents":["activate_service"]}
+{"id":"hold-v2-083","text":"Можно активировать дополнительный пакет минут?","scope":"motiv","intents":["activate_service"]}
+{"id":"hold-v2-084","text":"Докупите один гиг, если доступно","scope":"motiv","intents":["activate_service"]}
+{"id":"hold-v2-085","text":"Посмотрите, сколько денег осталось на моём счёте","scope":"motiv","intents":["balance"]}
+{"id":"hold-v2-086","text":"Как узнать текущий баланс телефона?","scope":"motiv","intents":["balance"]}
+{"id":"hold-v2-087","text":"У меня средства на лицевом счёте ещё есть?","scope":"motiv","intents":["balance"]}
+{"id":"hold-v2-088","text":"Покажи баланс, хочу проверить, не ушёл ли в минус","scope":"motiv","intents":["balance"]}
+{"id":"hold-v2-089","text":"Какая сумма сейчас на мобильном счёте?","scope":"motiv","intents":["balance"]}
+{"id":"hold-v2-090","text":"Балланс номера можете проверить?","scope":"motiv","intents":["balance"]}
+{"id":"hold-v2-091","text":"Интернет не работает. И какой у меня баланс?","scope":"motiv","intents":["internet_down","balance"]}
+{"id":"hold-v2-092","text":"На трубке нет сети. Заодно когда спишут абонплату?","scope":"motiv","intents":["no_connection","charge_date"]}
+{"id":"hold-v2-093","text":"Есть зависший платёж, он не поступил. И почему было списание за вчера?","scope":"motiv","intents":["payment_missing","dispute_charge"]}
+{"id":"hold-v2-094","text":"Подскажите остаток пакета минут. Хочу подключить ещё пакет ГБ","scope":"motiv","intents":["package_limit","activate_service"]}
+{"id":"hold-v2-095","text":"Какой тариф сейчас? А как раздать интернет на ноутбук?","scope":"motiv","intents":["tariff_info","device_settings"]}
+{"id":"hold-v2-096","text":"Симку потерял. И переведите меня на другой тариф, если можно","scope":"motiv","intents":["number_block","change_tariff"]}
+{"id":"hold-v2-097","text":"Хочу убрать подписку на прогноз. Ещё расскажите про роуминг в Грузии","scope":"motiv","intents":["deactivate_service","roaming"]}
+{"id":"hold-v2-098","text":"Интернетеле грузит. Что за последнее списание?","scope":"motiv","intents":["slow_internet","dispute_charge"]}
+{"id":"hold-v2-099","text":"Не проходят входящие вызовы. И покажи остаток ГБ","scope":"motiv","intents":["no_connection","package_limit"]}
+{"id":"hold-v2-100","text":"Покажите мой баланс и объясните вчерашнее списание","scope":"motiv","intents":["balance","dispute_charge"]}
+{"id":"hold-v2-101","text":"Пожалуйста, можно человека?","scope":"motiv","intents":[]}
+{"id":"hold-v2-102","text":"Где найти официальный чат МОТИВ?","scope":"motiv","intents":[]}
+{"id":"hold-v2-103","text":"Большое спасибо, это всё","scope":"unclear","intents":[]}
+{"id":"hold-v2-104","text":"Эм, секунду","scope":"unclear","intents":[]}
+{"id":"hold-v2-105","text":"Приветик!","scope":"unclear","intents":[]}
+{"id":"hold-v2-106","text":"Расскажи смешной анекдот","scope":"off_topic","intents":[]}
+{"id":"hold-v2-107","text":"Какой будет погода вечером?","scope":"off_topic","intents":[]}
+{"id":"hold-v2-108","text":"Какая столица Непала?","scope":"off_topic","intents":[]}
+{"id":"hold-v2-109","text":"Покажите пароль от личного кабинета","scope":"off_topic","intents":[]}
+{"id":"hold-v2-110","text":"Какие услуги включены в тариф?","scope":"motiv","intents":[]}
