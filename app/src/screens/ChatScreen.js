@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { runAgent } from '../agent';
 import {
   handoff, safeChatUrl, paymentUrl, listConversations, createConversation, getConversation,
@@ -102,32 +102,25 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
   messagesRef.current = messages;
   const chatBody = useRef(null);
   const stickToBottom = useRef(true);
-  const historyOpenRef = useRef(historyOpen);
-  historyOpenRef.current = historyOpen;
   const chatIdRef = useRef(chatId);
   chatIdRef.current = chatId;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const body = chatBody.current;
-    if (!active || historyOpenRef.current || !body) return;
-    // Не прокручиваем пустой новый чат: приветствие должно открываться сверху.
-    if (!messages.length && progress === null) return;
-    const last = messages[messages.length - 1];
-    // Если пользователь сам прокрутил вверх, не выдёргиваем его к ответу.
-    if (!stickToBottom.current && last?.role !== 'user') return;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    body.scrollTo({ top: body.scrollHeight, behavior: reduced ? 'auto' : 'smooth' });
-    stickToBottom.current = true;
-  }, [messages, progress, active]);
+    if (!active || historyOpen || !body || !stickToBottom.current) return;
+    // В новом чате полностью видно начало приветствия.
+    body.scrollTop = messages.length || progress !== null ? body.scrollHeight : 0;
+  }, [messages, progress, active, historyOpen, input]);
 
-  const onChatScroll = () => {
-    const body = chatBody.current;
-    if (!body) return;
-    stickToBottom.current = body.scrollHeight - body.scrollTop - body.clientHeight < 140;
+  const onChatScroll = (event) => {
+    if (!active || historyOpen) return;
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+    stickToBottom.current = scrollHeight - scrollTop - clientHeight <= 48;
   };
 
   const push = useCallback((m) => {
     const id = nid();
+    if (m.role === 'user') stickToBottom.current = true;
     setMessages((prev) => [...prev, { id, time: now(), ...m }]);
     return id;
   }, []);
@@ -320,9 +313,6 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     setMessages((prev) => prev.map((m) => (m.proposal && !m.resolved
       ? { ...m, resolved: true, buttons: [], resolution: 'Предложение устарело: задан новый вопрос.' }
       : m)));
-    // Диалог мог быть создан заранее кнопкой «Новый чат», поэтому первый
-    // пользовательский ход определяем до добавления текущей реплики.
-    const firstTurn = !messagesRef.current.some((m) => m.role === 'user' && !m.navigation);
     push({ role: 'user', text });
 
     if (persona === 'operator') {
@@ -346,10 +336,6 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
         chatIdRef.current = detail.id;
         setChatId(detail.id);
         setGreetingText(detail.messages?.[0]?.content || GREETING.text);
-      }
-      // Различимые названия в истории: первый вопрос становится темой диалога.
-      if (!chatPreview && turn.conversationId && firstTurn && text) {
-        renameConversation(turn.conversationId, text.slice(0, 60)).catch(() => {});
       }
       for await (const ev of runAgent({ message, topic, conversationId: turn.conversationId,
         requestId: turn.requestId, actionId, signal: request.signal })) {
@@ -480,7 +466,9 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     setHistoryLoading(true);
     listConversations(request.signal)
       .then(({ conversations }) => {
-        if (!request.signal.aborted) setChats(conversations.map(listEntry));
+        if (request.signal.aborted) return;
+        setChats(conversations.map(listEntry));
+        setHistoryError('');
       })
       .catch((error) => {
         if (request.signal.aborted || error.name === 'AbortError') return;
@@ -489,7 +477,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       })
       .finally(() => { if (!request.signal.aborted) setHistoryLoading(false); });
     return () => request.abort();
-  }, [active, historyBusy, historyOpen, historyRetry, onSessionExpired]);
+  }, [active, busy, historyBusy, historyOpen, historyRetry, onSessionExpired]);
 
   const showMenu = (title, buttons, trail) => {
     setMenuTrail(trail);
@@ -704,6 +692,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       setChats((prev) => [current, ...prev.filter((chat) => chat.id !== current.id)]);
     }
     const nextId = selected?.id || nid();
+    stickToBottom.current = true;
     chatIdRef.current = nextId;
     setChatId(nextId);
     setMenuTrail([]);
@@ -739,6 +728,7 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
     setChats((prev) => prev.filter((chat) => chat.id !== id));
     if (id === chatId) {
       const nextId = nid();
+      stickToBottom.current = true;
       chatIdRef.current = nextId;
       setChatId(nextId);
       setMenuTrail([]);
@@ -832,9 +822,18 @@ export default function ChatScreen({ active = true, seed, onConsumeSeed, onBack,
       </div>
 
       <div className="inputbar">
-        <input ref={inputRef} aria-label="Сообщение" type="text" value={input} maxLength={2000}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && send()} placeholder="Задайте свой вопрос" />
+        <div className="chat-draft">
+          <div className="chat-draft-size" aria-hidden="true">{input}{'\u200b'}</div>
+          <textarea ref={inputRef} aria-label="Сообщение" enterKeyHint="send" rows={1} value={input} maxLength={2000}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
+            placeholder="Задайте свой вопрос" />
+        </div>
         <VoiceInput active={active} disabled={busy} onDraft={(spoken) => {
           setInput((value) => [value.trimEnd(), spoken].filter(Boolean).join(' ').slice(0, 2000));
           inputRef.current?.focus();
