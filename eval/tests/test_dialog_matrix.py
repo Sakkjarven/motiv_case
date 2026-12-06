@@ -1,8 +1,10 @@
 from collections import Counter
 from decimal import Decimal
 
+import pytest
+
 from eval.dialog_matrix import Expect, cases, fixture
-from eval.dialog_sweep import verify
+from eval.dialog_sweep import run, verify
 
 
 def test_matrix_has_unique_scripts_and_all_profile_states():
@@ -29,3 +31,9 @@ def test_verifier_rejects_misbound_rows_extra_money_and_actions():
     assert set(verify(expected, [message, *cards], [], 1)) == {
         "row:Абонплата=90,00 ₽", "unexpected_amount", "service_actions",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case_id", ["D03-018", "D04-014"], ids=["paid-subscriptions", "charge-deactivation"])
+async def test_followup_preserves_card_details_and_actions(case_id, tmp_path):
+    assert await run(tmp_path, case_id=case_id)

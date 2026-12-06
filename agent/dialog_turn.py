@@ -1660,8 +1660,8 @@ def _card_key(event: dict) -> str:
 def _card_mentioned(event: dict, text: str) -> bool:
     """Whether the answer already repeats the values shown in the card."""
     normalized = _normalized(text)
-    rows = [_normalized(str(row.get("value") or "")) for row in event.get("rows") or ()]
-    return any(row and row in normalized for row in rows)
+    values = [_normalized(str(row.get("value") or "")) for row in event["rows"]]
+    return all(value and value in normalized for value in values)
 
 
 def _answer_events(answer: RenderedAnswer, evidence: EvidenceBundle, step: ServerStep | None,
@@ -1686,15 +1686,15 @@ def _answer_events(answer: RenderedAnswer, evidence: EvidenceBundle, step: Serve
                 continue
             had_card = True
             card_key = _card_key(event)
-            repeated = card_key == previous_card
-            if card_key in seen_cards or (repeated and (in_guiding_step or _card_mentioned(event, answer.text))):
-                # Never repeat a card inside one turn. Across turns, drop the previous
-                # card when the reply is a question/instruction or already repeats its values.
+            card_buttons = []
+            _append_buttons(card_buttons, event.get("buttons"))
+            repeated_without_buttons = card_key == previous_card and not card_buttons
+            if card_key in seen_cards or (repeated_without_buttons and (
+                in_guiding_step or _card_mentioned(event, answer.text)
+            )):
                 continue
             seen_cards.add(card_key)
             emitted_cards.append(card_key)
-            card_buttons = []
-            _append_buttons(card_buttons, event.get("buttons"))
             cards.append({
                 "type": "card", "title": event["title"], "rows": event["rows"],
                 **({"buttons": card_buttons} if card_buttons else {}),

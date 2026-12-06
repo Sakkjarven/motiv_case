@@ -25,7 +25,7 @@ def main():
             if sock.connect_ex(("127.0.0.1", port)) == 0:
                 raise SystemExit(f"Port {port} is already occupied; stop the previous local instance first.")
     env = load_config()
-    env.setdefault("CHAT_DIALOG_V2", "1")
+    env["CHAT_DIALOG_V2"] = env.get("CHAT_DIALOG_V2") or "1"
     # The previously supplied URL was a VK redirect, not an API origin.
     if "vk.ru/away.php" in env.get("STAND_URL", ""):
         env["STAND_URL"] = "https://hackathon.motivtelecom.ru"
