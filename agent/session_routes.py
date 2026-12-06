@@ -105,6 +105,8 @@ async def login(body: LoginIn, request: Request, response: Response):
         session = await _service(request).login(body.username, body.password)
     except SessionError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    if previous := request.cookies.get(COOKIE_NAME):
+        await _service(request).logout(previous)
     name, value = _session_cookie(session.id, _secure(request))
     response.headers.append(name, value)
     return _session_payload(session, response)
@@ -117,6 +119,8 @@ async def bootstrap(body: BootstrapIn, request: Request, response: Response):
         session = await _service(request).bootstrap(body.access_token)
     except SessionError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    if previous := request.cookies.get(COOKIE_NAME):
+        await _service(request).logout(previous)
     name, value = _session_cookie(session.id, _secure(request))
     response.headers.append(name, value)
     return _session_payload(session, response)

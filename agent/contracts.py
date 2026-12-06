@@ -205,6 +205,9 @@ class ConversationMessage(BaseModel):
     response_id: str | None = None
     feedback_eligible: bool = False
     feedback: dict | None = None
+    request_id: str | None = None
+    blocks: list[dict] | None = None
+    operation: dict | None = None
 
 
 class ConversationDetail(ConversationSummary):

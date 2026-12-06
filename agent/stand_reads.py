@@ -1,6 +1,7 @@
 """Read-only contract for the two Swagger endpoints owned by the chat agent."""
 from contextlib import asynccontextmanager
 from enum import StrEnum
+import os
 import re
 from urllib.parse import urlsplit
 
@@ -40,6 +41,7 @@ _KB_ASPECTS = {
     "calls": "звонки", "internet": "интернет", "sms": "SMS",
     "tariff": "тариф", "balance": "баланс",
 }
+_KB_RESOURCES = {"rutube": "RuTube"}
 
 # Exact names and common variants recognized by the chat. An unrecognized
 # destination is a clarification, never a free-form search term.
@@ -151,7 +153,10 @@ class StandReads:
         if query.destination is not None and (query.topic != "roaming" or country is None):
             raise ValueError("unsupported country for knowledge search")
         origin = _validate_base_url(str(self._client.base_url))
-        terms = (_KB_TOPICS[query.topic], _KB_ASPECTS.get(query.aspect), country)
+        resource = _KB_RESOURCES.get(query.resource)
+        if resource and query.topic != "white_list":
+            raise ValueError("unsupported resource for this knowledge topic")
+        terms = (_KB_TOPICS[query.topic], _KB_ASPECTS.get(query.aspect), country, resource)
         search = " ".join(term for term in terms if term)
         response = await self._client.get(
             f"{origin}/kb/search", params={"q": search, "limit": query.limit}, follow_redirects=False,
@@ -178,14 +183,17 @@ class StandReads:
 
 
 @asynccontextmanager
-async def open_stand_reads(base_url: str, bearer: str):
+async def open_stand_reads(base_url: str, bearer: str, *, verify: bool | str | None = None):
     if not is_bearer(bearer):
         raise StandProtocolError("invalid subscriber authorization")
+    if verify is None:
+        verify = os.getenv("STAND_VERIFY", "").strip() or True
     async with httpx.AsyncClient(
         base_url=_validate_base_url(base_url),
         headers={"Authorization": bearer},
         timeout=5.0,
         follow_redirects=False,
         trust_env=False,
+        verify=verify,
     ) as client:
         yield StandReads(client)

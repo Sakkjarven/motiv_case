@@ -147,6 +147,11 @@ export const rateResponse = (conversationId, responseId, feedback, signal) =>
     + '/responses/' + encodeURIComponent(responseId) + '/feedback', {
     method: 'POST', body: feedback, signal,
   });
+// V2: подтверждение предложенной передачи оператору по action_id.
+export const confirmHandoff = (conversationId, actionId, signal) =>
+  conversationRequest('/conversations/' + encodeURIComponent(conversationId) + '/handoff', {
+    method: 'POST', body: { action_id: actionId }, signal,
+  });
 
 async function call(path, { method = 'GET', body, query, signal } = {}, retried = false) {
   const version = sessionVersion;

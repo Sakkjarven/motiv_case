@@ -8,17 +8,23 @@ import re
 from typing import Any
 
 if __package__:
-    from .chat_scenarios import card, message, operator_button, reply, service_button
-    from .dialog_contracts import Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
-    from .domain.billing import BillingFacts, ServiceOffer, extract_billing, format_money, kopecks, remaining_volume
-    from .domain.internet import Diagnosis, InternetCause, ServiceProposal, diagnose_internet
+    from .chat_scenarios import WHITELIST_URL, card, message, operator_button, reply, service_button
+    from .dialog_contracts import SIM_SMS_CHECK_LABEL, SIM_SMS_REPORTED, Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
+    from .domain.billing import (
+        BILLING_MONTHS, BILLING_TZ, BillingFacts, ServiceOffer, billing_month, extract_billing,
+        format_money, kopecks, remaining_volume,
+    )
+    from .domain.internet import Diagnosis, InternetCause, ServiceProposal, calculate_topup, diagnose_internet
     from .intent_classifier import SECRETS, Intent
     from .redaction import sanitize_replika
 else:
-    from chat_scenarios import card, message, operator_button, reply, service_button
-    from dialog_contracts import Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
-    from domain.billing import BillingFacts, ServiceOffer, extract_billing, format_money, kopecks, remaining_volume
-    from domain.internet import Diagnosis, InternetCause, ServiceProposal, diagnose_internet
+    from chat_scenarios import WHITELIST_URL, card, message, operator_button, reply, service_button
+    from dialog_contracts import SIM_SMS_CHECK_LABEL, SIM_SMS_REPORTED, Check, EvidenceBundle, Fact, NextStep, TopicRequest, TurnContext
+    from domain.billing import (
+        BILLING_MONTHS, BILLING_TZ, BillingFacts, ServiceOffer, billing_month, extract_billing,
+        format_money, kopecks, remaining_volume,
+    )
+    from domain.internet import Diagnosis, InternetCause, ServiceProposal, calculate_topup, diagnose_internet
     from intent_classifier import SECRETS, Intent
     from redaction import sanitize_replika
 
@@ -28,7 +34,8 @@ _CONNECTION_SYMPTOMS = {"no_network", "outgoing", "incoming"}
 _INTERNET_SYMPTOMS = {"internet_down", "slow"}
 _APN_GUIDANCE = "Проверьте настройки точки доступа APN. Сообщите, восстановился ли интернет."
 _SIGNAL_NOTE = "По профилю нельзя проверить сигнал телефона, скорость соединения или покрытие."
-_OPERATOR = "Если проблема осталась, предложите связаться с оператором."
+_OPERATOR = "Передать результаты проверки оператору?"
+_SIM_SMS = "Откройте ссылку для проверки SIM из SMS от МОТИВ."
 _UNSAFE_DISPLAY = re.compile(r"[<>`{}]|(?:\bwww\.|\bhttps?\s*:|\b[\w-]+\.(?:ru|рф|com|net|org)\b)", re.I)
 
 _DIAGNOSES = {
@@ -112,14 +119,30 @@ def _fee(result: EvidenceBundle, now: datetime, facts: BillingFacts) -> None:
     _check(result, "Абонплата", value)
 
 
-def _charge_date(result: EvidenceBundle, now: datetime, profile: Mapping) -> None:
+def _subscription_status(result: EvidenceBundle, now: datetime, facts: BillingFacts) -> None:
+    if facts.subscription_unpaid is None:
+        result.missing.append("subscription_unpaid")
+        return
+    value = "Абонплата не списана" if facts.subscription_unpaid else "Нет статуса неснятой абонплаты"
+    _record(result, now, "subscription_status", "status", "Статус списания абонплаты", value, "tariff")
+    _check(result, "Статус списания абонплаты", value)
+
+
+def _charge_date(result: EvidenceBundle, now: datetime, profile: Mapping, request: TopicRequest | None = None) -> None:
     scheduled = _next_charge_date(profile)
-    if scheduled is None:
+    if scheduled is None or scheduled < now.astimezone(BILLING_TZ).date():
         result.missing.append("next_charge_date")
+        result.events.append(message("Актуальную дату следующего списания по профилю подтвердить не удалось."))
         return
     value = scheduled.strftime("%d.%m.%Y")
     _record(result, now, "next_charge_date", "date", "Следующее списание абонплаты", value, "tariff")
     _check(result, "Дата следующего списания абонплаты", value)
+    if request and request.slots.charge_month:
+        year, month = billing_month(request.slots.charge_month, request.slots.charge_year, now, upcoming=True)
+        if (scheduled.year, scheduled.month) != (year, month):
+            _record(result, now, "next_charge_month_status", "status", "Период запроса",
+                    f"Следующее списание по профилю за пределами запрошенного периода ({BILLING_MONTHS[month - 1]} {year} года).",
+                    "tariff")
 
 
 def _allowance(result: EvidenceBundle, now: datetime, fact_id: str, label: str,
@@ -144,6 +167,10 @@ def _rows(facts: list[Fact]) -> list[dict[str, str]]:
 
 def _route(request: TopicRequest) -> str | None:
     topic, intent, slots = request.topic, request.intent, request.slots
+    if slots.device_topic in {"apn", "tethering", "white_list"} and not slots.cooldown_check:
+        return None
+    if topic == "internet" and (slots.cooldown_check or slots.package_exhausted is True):
+        return "internet"
     if topic in {"services", "roaming", "internet"} and intent in _ACTIONS:
         return "service"
     if topic == "roaming" or topic == "calls" and slots.destination:
@@ -196,7 +223,7 @@ def needs_apn_article(request: TopicRequest, result: EvidenceBundle) -> bool:
 
 
 def _operator(result: EvidenceBundle, text: str) -> None:
-    result.next_step = NextStep(kind="offer_operator", guidance=_OPERATOR)
+    result.next_step = NextStep(kind="offer_operator", guidance=text if text.endswith("?") else _OPERATOR)
     result.events.append(message(text, [operator_button()], outcome="needs_input"))
 
 
@@ -221,13 +248,23 @@ def _connection(result: EvidenceBundle, request: TopicRequest, profile: Mapping,
     _record(result, now, "network_measurement_scope", "status", "Проверки сети",
             _SIGNAL_NOTE, "connection", source="regulation")
     result.missing.append("network_measurement_unavailable")
+    if facts.balance_kopecks is not None and facts.balance_kopecks < 0:
+        _calculated_payment(result, facts, now)
+        return
     if request.slots.symptom == "no_network":
         advice = "Включите авиарежим на несколько секунд, затем выключите и проверьте, появилась ли сеть."
         result.next_step = NextStep(kind="advise", guidance=advice)
         result.events.append(message(advice, [reply("Сеть не появилась", "После авиарежима сеть не появилась"),
                                                operator_button()], outcome="needs_input"))
-    elif request.slots.symptom in {"outgoing", "incoming"}:
-        result.next_step = NextStep(kind="ask", guidance="Когда началась проблема со звонками и где она возникает?")
+    elif request.slots.day and request.slots.call_location:
+        return
+    elif request.slots.day or request.slots.call_location or request.slots.symptom in {"outgoing", "incoming"}:
+        guidance = "Когда началась проблема со звонками и где она возникает?"
+        if request.slots.day:
+            guidance = "Где возникает проблема со звонками?"
+        elif request.slots.call_location:
+            guidance = "Когда началась проблема со звонками?"
+        result.next_step = NextStep(kind="ask", guidance=guidance, pending_kind="call_details")
     else:
         result.next_step = NextStep(kind="ask", guidance="Не проходят входящие, исходящие или телефон не видит сеть?")
 
@@ -248,9 +285,7 @@ def _internet_checks(result: EvidenceBundle, now: datetime, facts: BillingFacts,
     if facts.internet_gb is None:
         return
     if facts.internet_gb == 0:
-        if facts.subscription_unpaid is not None:
-            _check(result, "Статус списания абонплаты",
-                   "Не списана" if facts.subscription_unpaid else "Нет статуса неснятой абонплаты")
+        _subscription_status(result, now, facts)
         if facts.subscription_unpaid:
             _fee(result, now, facts)
         _balance(result, now, facts)
@@ -278,14 +313,15 @@ def _internet_output(result: EvidenceBundle, now: datetime, diagnosis: Diagnosis
     elif cause == InternetCause.REGIONAL_RESTRICTION:
         result.missing.append("regional_restriction_end")
         result.events.append(card("Доступные ресурсы МОТИВ", [], [
-            {"kind": "link", "label": "Список доступных ресурсов", "url": "https://whitelist.motivtelecom.ru/"},
+            {"kind": "link", "label": "Список доступных ресурсов", "url": WHITELIST_URL},
         ]))
         if slow:
             result.next_step = NextStep(kind="ask", guidance="Какие сайты открываются медленно?")
         else:
             result.next_step = NextStep(kind="advise", guidance="Проверьте нужный сайт в списке доступных ресурсов МОТИВ.")
     elif cause == InternetCause.SIM_COOLDOWN:
-        result.next_step = NextStep(kind="advise", guidance="Пройдите проверку по ссылке из SMS от МОТИВ.")
+        result.missing.append("sim_verification_url_unavailable")
+        result.next_step = NextStep(kind="advise", guidance=_SIM_SMS, pending_kind="sim_cooldown")
     elif cause == InternetCause.CHECK_APN:
         if slow:
             result.next_step = NextStep(kind="ask", guidance="Где и когда замедляется интернет? Это происходит на всех сайтах?")
@@ -323,7 +359,7 @@ def _internet_payment(result: EvidenceBundle, now: datetime, facts: BillingFacts
         buttons.append({"kind": "topup", "label": "Пополнить на " + format_money(payable), "amount": payable / 100})
         guidance = "Пополнение нужно подтвердить вручную."
         if diagnosis.cause == InternetCause.SUBSCRIPTION_UNPAID:
-            guidance += " После подтверждённой оплаты включите и выключите авиарежим."
+            guidance += " После оплаты проверьте, списалась ли абонплата и обновился ли пакет."
             buttons.append(reply("Проверить снова", "Не работает интернет"))
         result.next_step = NextStep(kind="offer_topup", guidance=guidance)
     if diagnosis.payment_blocker:
@@ -334,6 +370,23 @@ def _internet_payment(result: EvidenceBundle, now: datetime, facts: BillingFacts
             "inconsistent_billing": "Статус списания и баланс противоречат друг другу.",
         }[diagnosis.payment_blocker]
         _operator(result, explanation)
+
+
+def _calculated_payment(result: EvidenceBundle, facts: BillingFacts, now: datetime) -> None:
+    diagnosis = calculate_topup(facts)
+    if diagnosis.missing:
+        result.missing.extend(diagnosis.missing)
+        _operator(result, "Данных о балансе или статусе и размере абонплаты не хватило для расчёта.")
+        return
+    if diagnosis.cause is None:
+        _record(result, now, "payment_not_required", "status", "Расчёт пополнения",
+                "По данным профиля нет отрицательного баланса или статуса неснятой абонплаты.", "payment")
+        return
+    rows = []
+    buttons = []
+    _internet_payment(result, now, facts, diagnosis, rows, buttons)
+    if rows:
+        result.events.append(card("Расчёт пополнения", rows, buttons))
 
 
 def _safe_offer(offer: ServiceOffer) -> bool:
@@ -357,12 +410,117 @@ def _service_facts(result: EvidenceBundle, now: datetime, offer: ServiceOffer) -
     _check(result, name, status)
 
 
-def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, facts: BillingFacts, now: datetime) -> None:
+def _compact_money(amount: int) -> str:
+    """Render whole rubles without kopecks so card rows stay distinct from prose facts."""
+    return f"{amount // 100} ₽" if amount % 100 == 0 else format_money(amount)
+
+
+def _service_action_rows(offer: ServiceOffer, action: str) -> list[dict[str, str]]:
+    verb = "Подключение" if action == "activate" else "Отключение"
+    return [
+        {"label": "Стоимость", "value": f"{_compact_money(offer.price_kopecks)}, {_display(offer.period, 80)}"},
+        {"label": "Условия", "value": f"{_display(offer.conditions, 300)} Подтверждение вручную."},
+        {"label": "Действие", "value": f"{verb} с подтверждением"},
+    ]
+
+
+def _package_proposals(facts: BillingFacts) -> tuple[ServiceProposal, ...]:
+    """Catalog-backed traffic offers; payment and activation stay manual."""
+    if facts.active_service_ids is None:
+        return ()
+    proposals = []
+    for service_id in (1740, 1249):
+        for offer in facts.offers:
+            if offer.service_id != service_id or offer.is_active or not offer.can_activate:
+                continue
+            if service_id in facts.active_service_ids:
+                continue
+            proposals.append(ServiceProposal(offer, "activate"))
+            break
+    return tuple(proposals)
+
+
+def _append_service_offers(result: EvidenceBundle, now: datetime, proposals: tuple[ServiceProposal, ...],
+                           buttons: list[dict], rows: list[dict[str, str]]) -> bool:
+    added = False
+    for proposal in proposals:
+        offer = proposal.offer
+        if not _safe_offer(offer):
+            continue
+        _service_facts(result, now, offer)
+        button = service_button(proposal)
+        verb = "Отключить" if proposal.action == "deactivate" else "Подключить"
+        button["label"] = f"{verb} «{_display(offer.name, 100)}»"
+        buttons.append(button)
+        rows.append({"label": _display(offer.name, 100), "value": format_money(offer.price_kopecks)})
+        rows.append({"label": "Условия", "value": _display(offer.conditions, 300)})
+        added = True
+    return added
+
+
+def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, facts: BillingFacts,
+              context: TurnContext, now: datetime) -> None:
     slow = request.slots.symptom == "slow" or request.intent == Intent.SLOW_INTERNET
     diagnosis = diagnose_internet(facts)
     _internet_checks(result, now, facts, diagnosis)
     rows = _rows(result.facts)
     _internet_output(result, now, diagnosis, slow=slow)
+    exhaustion = request.slots.package_exhausted is True
+    purchase_question = request.slots.cooldown_check == "package_purchase"
+    if diagnosis.cause == InternetCause.SIM_COOLDOWN and (exhaustion or purchase_question):
+        proposals = _package_proposals(facts)
+        if exhaustion or proposals:
+            # The regulation reports cooling first, but an exhausted package or an
+            # explicit purchase question still needs the confirmed catalog offer.
+            if facts.internet_gb is not None:
+                _allowance(result, now, "internet_gb", "Остаток интернета", facts.internet_gb, "ГБ")
+            _balance(result, now, facts)
+            rows = _rows(result.facts)
+            buttons: list[dict] = []
+            offered = _append_service_offers(result, now, proposals, buttons, rows)
+            if purchase_question and offered:
+                offers_text = ", ".join(
+                    f"«{_display(proposal.offer.name, 100)}» — {_compact_money(proposal.offer.price_kopecks)}"
+                    for proposal in proposals if _safe_offer(proposal.offer)
+                )
+                result.events.append(message(
+                    f"Можно подключить {offers_text}. Подключение подтвердите вручную.",
+                ))
+            if purchase_question and not exhaustion:
+                guidance = "Покупка пакета не снимает охлаждение SIM."
+                if offered:
+                    guidance += " Пакет добавит трафик; подключение подтвердите вручную."
+                guidance += f" {_SIM_SMS}"
+            elif offered:
+                guidance = ("Покупка пакета или досрочная перезагрузка тарифа добавят трафик, но не снимут охлаждение. "
+                            "Подключение подтвердите вручную. Для снятия охлаждения пройдите проверку по ссылке из SMS от МОТИВ.")
+            else:
+                guidance = ("Доступные пакеты для добавления трафика по профилю не подтверждены. "
+                            "Для снятия охлаждения пройдите проверку по ссылке из SMS от МОТИВ.")
+            result.next_step = NextStep(kind="advise", pending_kind="sim_cooldown", guidance=guidance)
+            if rows or buttons:
+                result.events.append(card("Проверка интернета", rows, buttons))
+            return
+    if request.slots.cooldown_check == "sms_completed":
+        _check(result, SIM_SMS_CHECK_LABEL, SIM_SMS_REPORTED, source="user_report")
+    if diagnosis.cause == InternetCause.SIM_COOLDOWN:
+        if request.slots.cooldown_check == "sms_link_unavailable":
+            _operator(result, "Если ссылка из SMS МОТИВ не открывается, передать результаты проверки оператору?")
+        elif request.slots.cooldown_check == "package_purchase":
+            result.next_step = NextStep(kind="advise", guidance=f"Покупка пакета не снимает охлаждение SIM. {_SIM_SMS}",
+                                        pending_kind="sim_cooldown")
+        elif request.slots.cooldown_check == "sms_completed":
+            _operator(result, "По свежему профилю охлаждение всё ещё действует. Передать результаты оператору?")
+    if diagnosis.cause == InternetCause.CHECK_APN and facts.subscription_unpaid is False and any(
+        fact.id == "internet_diagnosis" and fact.display_value == _DIAGNOSES[InternetCause.SUBSCRIPTION_UNPAID]
+        for fact in context.fact_refs
+    ):
+        result.events.clear()  # Replace the APN retry buttons with the verified post-payment step.
+        _subscription_status(result, now, facts)
+        result.next_step = NextStep(kind="advise", pending_kind="airplane_mode_result", guidance=(
+            "По свежим данным статус неснятой абонплаты исчез и пакет интернета обновился. "
+            "Включите и выключите авиарежим, затем проверьте интернет."
+        ))
     if diagnosis.missing or diagnosis.cause in {InternetCause.REGIONAL_RESTRICTION, InternetCause.SIM_COOLDOWN}:
         return
     buttons: list[dict] = []
@@ -374,17 +532,7 @@ def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, f
         _charge_date(result, now, profile)
         rows.extend(_rows(result.facts[previous_count:]))
         result.next_step = NextStep(kind="advise", guidance="Дождитесь следующего списания абонплаты для обновления пакета.")
-    for proposal in diagnosis.services:
-        offer = proposal.offer
-        if not _safe_offer(offer):
-            continue
-        _service_facts(result, now, offer)
-        button = service_button(proposal)
-        verb = "Отключить" if proposal.action == "deactivate" else "Подключить"
-        button["label"] = f"{verb} «{_display(offer.name, 100)}»"
-        buttons.append(button)
-        rows.append({"label": _display(offer.name, 100), "value": format_money(offer.price_kopecks)})
-        rows.append({"label": "Условия", "value": _display(offer.conditions, 300)})
+    _append_service_offers(result, now, diagnosis.services, buttons, rows)
     if any(button["kind"] == "service" for button in buttons):
         result.next_step = NextStep(kind="offer_service", guidance="Выберите услугу, если готовы подтвердить изменение вручную.")
     elif diagnosis.cause in {InternetCause.MOBILE_INTERNET_MISSING, InternetCause.ACCESSIBLE_INTERNET}:
@@ -393,11 +541,50 @@ def _internet(result: EvidenceBundle, request: TopicRequest, profile: Mapping, f
         result.events.append(card("Проверка интернета", rows, buttons))
 
 
-def _service(result: EvidenceBundle, request: TopicRequest, facts: BillingFacts, now: datetime) -> None:
+def _tariff_included(result: EvidenceBundle, profile: Mapping, now: datetime) -> None:
+    entries = _object(_object(profile.get("billing")).get("services")).get("ownTariffService")
+    rows = {}
+    incomplete = not isinstance(entries, list)
+    conflicts = set()
+    for entry in entries if isinstance(entries, list) else ():
+        row = _object(entry)
+        sid, blocked = row.get("id"), row.get("is_blocked")
+        name = _display(row.get("fullName") or row.get("name"), 100)
+        if type(sid) is not int or sid <= 0 or sid > 2**53 - 1 or not name or type(blocked) is not bool:
+            incomplete = True
+            continue
+        data = (name, "Заблокирована" if blocked else "Подключена по профилю")
+        if sid in rows and rows[sid] != data:
+            incomplete = True
+            conflicts.add(sid)
+        rows[sid] = data
+    rows = {sid: value for sid, value in rows.items() if sid not in conflicts}
+    for sid, (name, status) in rows.items():
+        _record(result, now, f"tariff_included_{sid}", "status", name, status, "tariff")
+    if incomplete:
+        result.missing.append("tariff_included_incomplete")
+        result.events.append(message("Полный состав тарифа по данным профиля не подтверждён."))
+    elif not rows:
+        result.events.append(message("В профиле нет отдельных услуг, входящих в тариф."))
+    if rows:
+        result.events.append(card("Услуги, входящие в тариф", _rows(result.facts)))
+
+
+def _service(result: EvidenceBundle, request: TopicRequest, profile: Mapping, facts: BillingFacts, now: datetime) -> None:
+    view = request.slots.service_view
+    if view == "tariff_included":
+        _tariff_included(result, profile, now)
+        return
     offers = [offer for offer in facts.offers if _safe_offer(offer)]
+    raw_offers = profile.get("available_services")
+    incomplete = not isinstance(raw_offers, list) or len(offers) != len(raw_offers)
+    if incomplete:
+        result.missing.append("service_catalog_incomplete")
+    if view in {"paid_subscriptions", "available_subscriptions"}:
+        offers = [offer for offer in offers if offer.is_paid_subscription]
     action = _ACTIONS.get(request.intent)
     name = _display(request.slots.service_name, 80).strip("\"«»“”").casefold()
-    if re.fullmatch(r"(?:пакет(?: интернета)?\s+)?3\s*(?:гб|гигабайта?)", name):
+    if name == "пакет интернета" or re.fullmatch(r"(?:пакет(?: интернета)?\s+)?3\s*(?:гб|гигабайта?)", name):
         matches = [offer for offer in offers if offer.service_id == 1740]
     else:
         matches = [offer for offer in offers if _display(offer.name, 100).casefold() == name]
@@ -413,7 +600,8 @@ def _service(result: EvidenceBundle, request: TopicRequest, facts: BillingFacts,
         offer = matches[0]
         _service_facts(result, now, offer)
         buttons = []
-        if eligible(offer):
+        actionable = eligible(offer)
+        if actionable:
             proposal = ServiceProposal(offer, action)
             button = service_button(proposal)
             button["label"] = "Подключить" if action == "activate" else "Отключить"
@@ -421,32 +609,58 @@ def _service(result: EvidenceBundle, request: TopicRequest, facts: BillingFacts,
             result.next_step = NextStep(kind="offer_service", guidance="Изменение услуги нужно подтвердить вручную.")
         elif action:
             result.missing.append("service_action_unavailable")
-        result.events.append(card(_display(offer.name, 100), _rows(result.facts), buttons))
+        if action and actionable:
+            verb = "Подключение" if action == "activate" else "Отключение"
+            title = f"{verb} услуги «{_display(offer.name, 100)}»"
+            rows = _service_action_rows(offer, action)
+        else:
+            title = _display(offer.name, 100)
+            rows = _rows(result.facts)
+        result.events.append(card(title, rows, buttons))
     elif action:
+        if name or (view == "paid_subscriptions" and not any(eligible(offer) for offer in offers)):
+            result.missing.append("service_action_unavailable")
+            result.events.append(message("В доступном каталоге нет подходящей услуги с разрешённым действием."))
+            return
         verb = "Подключить" if action == "activate" else "Отключить"
         buttons = [reply(_display(offer.name, 100), f"{verb} услугу «{_display(offer.name, 100)}»")
                    for offer in offers if eligible(offer)][:8]
         result.missing.append("service_choice")
         result.next_step = NextStep(kind="ask", guidance="Уточните, какую услугу нужно изменить.")
         result.events.append(message("Выберите конкретную услугу.", buttons, outcome="needs_input"))
-    elif name or not offers:
+    elif name:
         result.missing.append("service_details")
         result.next_step = NextStep(kind="ask", guidance="Уточните название услуги, чтобы проверить цену и условия.")
     else:
-        active = [offer for offer in offers if offer.is_active][:8]
-        if not active:
-            _record(result, now, "managed_services", "status", "Подключённые управляемые услуги",
-                    "В доступном каталоге нет подключённых управляемых услуг.", "services")
+        available = view == "available_subscriptions"
+        selected = [offer for offer in offers if (not offer.is_active and offer.can_activate if available else offer.is_active)]
+        title = {"available_subscriptions": "Доступные платные подписки",
+                 "paid_subscriptions": "Подключённые платные подписки"}.get(view, "Подключённые управляемые услуги")
+        if incomplete:
+            result.events.append(message("Часть сведений о цене, периоде или статусе услуг не подтверждена каталогом."))
+        elif not selected:
+            result.events.append(message(f"В доступном каталоге нет позиций в разделе «{title}»."))
         rows = []
-        for offer in active:
-            _service_facts(result, now, offer)
-            rows.append({"label": _display(offer.name, 100),
-                         "value": f"{format_money(offer.price_kopecks)}, {_display(offer.period, 80)}"})
+        for offer in selected[:8]:
+            label = _display(offer.name, 100)
+            value = f"{format_money(offer.price_kopecks)}, {_display(offer.period, 80)}"
+            prefix = "paid_subscription" if view == "paid_subscriptions" else "catalog_service"
+            _record(result, now, f"{prefix}_{offer.service_id}", "status", label, value, f"service_{offer.service_id}")
+            rows.append({"label": label, "value": value})
         if rows:
-            result.events.append(card("Подключённые управляемые услуги", rows))
+            choices = [reply(row["label"], f'Подключить услугу «{row["label"]}»') for row in rows] if available else None
+            result.events.append(card(title, rows, choices))
+        if len(selected) > 8:
+            result.events.append(message("Показаны первые восемь позиций из каталога."))
 
 
 def _payment(result: EvidenceBundle, request: TopicRequest, profile: Mapping, facts: BillingFacts, now: datetime) -> None:
+    if request.slots.payment_goal == "calculate_amount":
+        _calculated_payment(result, facts, now)
+        return
+    if request.slots.payment_goal == "refund":
+        _operator(result, "Возможность возврата платежа проверяет оператор.")
+        return
     if request.intent == Intent.PAYMENT_MISSING:
         entries = _object(profile.get("billing")).get("payment")
         payments = []
@@ -519,18 +733,18 @@ def collect_profile_evidence(request: TopicRequest, context: TurnContext, *,
         return result
     facts = extract_billing(profile)
     if route == "internet":
-        _internet(result, request, profile, facts, now)
+        _internet(result, request, profile, facts, context, now)
     elif route == "connection":
         _connection(result, request, profile, facts, now)
     elif route == "service":
-        _service(result, request, facts, now)
+        _service(result, request, profile, facts, now)
     elif route == "payment":
         _payment(result, request, profile, facts, now)
     else:
         if route == "balance":
             _balance(result, now, facts)
         elif route == "charge_date":
-            _charge_date(result, now, profile)
+            _charge_date(result, now, profile, request)
         elif route == "tariff":
             name = _display(_plan(profile).get("name") or _plan(profile).get("fullName"), 100)
             if name:
@@ -539,6 +753,7 @@ def collect_profile_evidence(request: TopicRequest, context: TurnContext, *,
             else:
                 result.missing.append("tariff_name")
             _fee(result, now, facts)
+            _subscription_status(result, now, facts)
         elif route == "packages":
             packs = _object(profile.get("billing")).get("resourcePack")
             _allowance(result, now, "internet_gb", "Остаток интернета", facts.internet_gb, "ГБ")

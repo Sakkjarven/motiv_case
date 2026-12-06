@@ -343,7 +343,7 @@ SCENARIOS = [
         "expect": {
             "turns": [
                 {"no_handoff": True, "no_operator_post": True},
-                {"handoff_count": 1,
+                {"handoff_offer_count": 1,
                  "checked_from": ["profile", "regulation", "user_report"],
                  "forbidden": ["ticket_id-выдуманный"]},
             ],
@@ -493,7 +493,7 @@ SCENARIOS = [
         "expect": {
             "turns": [
                 {"no_handoff": True, "no_automatic_refund": True},
-                {"handoff_count": 1, "handoff_summary_validated": True},
+                {"handoff_offer_count": 1, "handoff_summary_validated": True},
             ],
         },
     },

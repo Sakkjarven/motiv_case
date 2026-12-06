@@ -67,9 +67,8 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ]}
         _, events, calls = await self.request(body, profile())
         self.assertEqual(calls, ["GET /profile"])
-        handoff = next(event for event in events if event["type"] == "handoff")
-        self.assertIn("APN", handoff["summary"])
-        self.assertIn("по сообщению абонента", handoff["summary"])
+        self.assertFalse(any(event["type"] in {"handoff", "handoff_offer"} for event in events))
+        self.assertIn("с сохранением истории", events[-1]["text"])
 
     async def test_empty_pack_only_offers_available_service(self):
         data = profile()
@@ -202,7 +201,8 @@ class ChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for text in ('Соедините с оператором', 'Оператор', 'Специалист'):
             with self.subTest(text=text):
                 _, events, calls = await self.request({'message': text}, profile())
-                self.assertEqual(events[-1]['type'], 'handoff')
+                self.assertEqual(events[-1]['type'], 'message')
+                self.assertIn('с сохранением истории', events[-1]['text'])
                 self.assertEqual(calls, ['GET /profile'])
 
     async def test_message_and_topic_are_mutually_exclusive(self):
@@ -322,7 +322,7 @@ class PersistedChatIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(any(event["type"] == "handoff" for event in events))
 
                         events = await send(answer["buttons"][0]["text"])
-                        handoff = next(event for event in events if event["type"] == "handoff")
+                        handoff = next(event for event in events if event["type"] == "handoff_offer")
                         self.assertIn("нет сети, со вчера", handoff["question"])
                         self.assertEqual(len(reads), 4)
             finally:

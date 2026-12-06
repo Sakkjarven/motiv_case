@@ -338,6 +338,9 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         )
 
     class FakeStand:
+        def __init__(self):
+            self.handoffs = []
+
         async def token_password(self, username, password):
             from types import SimpleNamespace
             return SimpleNamespace(access_token=f"token-{username}", refresh_token=None, expires_in=600)
@@ -345,6 +348,10 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         async def get_profile(self, token):
             from types import SimpleNamespace
             return SimpleNamespace(owner_id=token.removeprefix("token-"))
+
+        async def submit_handoff(self, access_token, payload):
+            self.handoffs.append((access_token, payload))
+            return "ticket-fixture"
 
     class FakeReader:
         def __init__(self, profile: dict):
@@ -414,6 +421,7 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
 
         origin = {"Origin": "http://localhost:3000"}
         reader = self.FakeReader(profile_for(item))
+        stand = self.FakeStand()
 
         @asynccontextmanager
         async def open_reads(*_args, **_kwargs):
@@ -425,7 +433,7 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         with TemporaryDirectory() as directory:
             database = Database(Path(directory) / "acceptance.db")
-            app = main.create_app(stand=self.FakeStand(), db=database, cookie_secure=False)
+            app = main.create_app(stand=stand, db=database, cookie_secure=False)
             patchers = [
                 patch.object(model_client, "LLM_BASE_URL", "https://provider.invalid/v1"),
                 patch.object(model_client, "LLM_MODEL", "fixture"),
@@ -453,22 +461,42 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
                     created = await client.post("/api/conversations", json={}, headers=origin)
                     conversation_id = created.json()["id"]
                     turn_events = []
-                    for turn in item["turns"]:
+                    for index, turn in enumerate(item["turns"]):
                         payload = {"conversation_id": conversation_id}
-                        if turn.get("menu_topic"):
+                        if turn.get("action_id"):
+                            payload["action_id"] = turn["action_id"]
+                        elif turn.get("menu_topic"):
                             payload["topic"] = turn["menu_topic"]
                         else:
                             payload["message"] = turn.get("text") or ""
                         first_call, first_read = len(calls), reader.profile_reads
+                        handoff_count = len(stand.handoffs)
                         response = await client.post("/api/chat", json=payload, headers=origin)
                         self.assertEqual(response.status_code, 200)
                         events = self._events(response)
                         self.assertTrue(events and events[0]["type"] == "status",
                                         "status must arrive first")
                         turn_events.append((events, calls[first_call:], reader.profile_reads - first_read))
+                        self.assertEqual(len(stand.handoffs), handoff_count)
+                        offers = [event for event in events if event["type"] == "handoff_offer"]
+                        expectation = item["expect"].get("turns", [{}] * len(item["turns"]))[index]
+                        self.assertEqual(len(offers), expectation.get("handoff_offer_count", 0))
+                        for offer in offers:
+                            for _ in range(2):
+                                reply = await client.post(f"/api/conversations/{conversation_id}/handoff",
+                                                          json={"action_id": offer["action_id"]}, headers=origin)
+                                self.assertEqual(reply.status_code, 200)
+                                self.assertEqual(reply.json(), {"status": "confirmed", "ticket_id": "ticket-fixture"})
+                            handoff_count += 1
+                            self.assertEqual(len(stand.handoffs), handoff_count)
                     reopened = await client.get(f"/api/conversations/{conversation_id}", headers=origin)
                     self.assertEqual(reopened.status_code, 200)
-                    return turn_events, reopened.json()["messages"]
+                    messages = reopened.json()["messages"]
+                    receipts = [message["operation"] for message in messages if message.get("operation")]
+                    self.assertEqual(receipts, [
+                        {"kind": "handoff", "status": "confirmed", "ticket_id": "ticket-fixture"}
+                    ] * len(stand.handoffs))
+                    return turn_events, messages
             finally:
                 for patcher in patchers:
                     patcher.stop()
@@ -486,6 +514,7 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Bearer ", payload)
         self.assertNotIn("token=", payload)
         self.assertNotIn("error", [event["type"] for event in events])
+        self.assertNotIn("handoff", [event["type"] for event in events])
         self.assertIn("completion", [event["type"] for event in events])
         if "profile_reads_max" in expectation:
             self.assertLessEqual(profile_reads, expectation["profile_reads_max"])
@@ -497,14 +526,12 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
         for event in events:
             for button in event.get("buttons", []):
                 self.assertIn(button.get("kind"), ALLOWED_BUTTON_KINDS)
+                self.assertNotEqual(button.get("kind"), "handoff")
         messages = [event for event in events if event["type"] == "message"]
         for message in messages:
             self.assertNotRegex(message["text"], r"(?i)https?://")
         if expectation.get("no_handoff"):
-            self.assertFalse(any(event["type"] == "handoff" for event in events))
-        if "handoff_count" in expectation:
-            self.assertEqual(sum(event["type"] == "handoff" for event in events),
-                             expectation["handoff_count"])
+            self.assertFalse(any(event["type"] == "handoff_offer" for event in events))
         if expectation.get("outcome"):
             completion = next((event for event in events if event["type"] == "completion"), None)
             if completion is not None:
@@ -526,6 +553,18 @@ class V2RouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(roles[0], "assistant")
                 self.assertEqual(roles.count("user"), len(item["turns"]))
                 self.assertNotIn("buttons", json.dumps(messages, ensure_ascii=False))
+
+    async def test_apn_action_uses_the_typed_route_without_classification(self):
+        if not self._v2_ready():
+            self.skipTest("CHAT_DIALOG_V2 route is not wired on this branch")
+        fixture = {
+            "id": "typed-apn", "profile": "ok", "expect": {},
+            "turns": [{"action_id": "apn"}],
+        }
+        [(events, calls, _)], _ = await self._run(fixture)
+        self.assertIn("inet.ycc.ru", json.dumps(events, ensure_ascii=False))
+        self.assertNotIn("understanding", calls)
+        self.assertEqual(events[-1]["type"], "completion")
 
     async def test_foreign_and_unknown_conversation_share_the_same_404(self):
         if not self._v2_ready():

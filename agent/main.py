@@ -1,4 +1,5 @@
 """SSE chat entry point with a read-only boundary for the model."""
+import asyncio
 import json
 import logging
 import os
@@ -18,16 +19,17 @@ if __package__:
     from . import conversations, session_routes, feedback
     from .db import Database
     from .sessions import SessionService, SessionStore
-    from .stand_client import StandClient
+    from .stand_client import StandClient, StandError
     from .intent_classifier import BOUNDARY_TEXT, NO_SIGNAL, Classification, Intent, IntentClassifier, Scope
     from .read_policy import asks_for_external_subscriber, plan_reads
     from .stand_reads import StandProtocolError, is_bearer, open_stand_reads
     from .stand_reads import KnowledgeTopic, _validate_base_url
     from .chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from .domain.billing import extract_billing, format_money
-    from .dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from .dialog_contracts import ActionId, SaveTurn, TurnContext, TurnInput
     from .dialog_turn import (
-        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, saved_answer_text, saved_turn_context,
+        clean_turn_text, run_turn,
     )
     from .model_client import complete
 else:
@@ -36,21 +38,27 @@ else:
     import feedback
     from db import Database
     from sessions import SessionService, SessionStore
-    from stand_client import StandClient
+    from stand_client import StandClient, StandError
     from intent_classifier import BOUNDARY_TEXT, NO_SIGNAL, Classification, Intent, IntentClassifier, Scope
     from read_policy import asks_for_external_subscriber, plan_reads
     from stand_reads import StandProtocolError, is_bearer, open_stand_reads
     from stand_reads import KnowledgeTopic, _validate_base_url
     from chat_scenarios import internet_events, charge_events, payment_event, message, card, operator_button
     from domain.billing import extract_billing, format_money
-    from dialog_contracts import ContextMessage, SaveTurn, TurnContext, TurnInput
+    from dialog_contracts import ActionId, SaveTurn, TurnContext, TurnInput
     from dialog_turn import (
-        DialogPorts, DialogResult, clean_context, clean_history_message, clean_saved_answer, clean_turn_text, run_turn,
+        ACTION_TEXT, DialogPorts, DialogResult, clean_context, clean_history_message, saved_answer_text, saved_turn_context,
+        clean_turn_text, run_turn,
     )
     from model_client import complete
 
 
 STAND_URL = os.getenv("STAND_URL") or "http://localhost:8080"
+
+
+def _stand_verify() -> bool | str:
+    """STAND_VERIFY: пусто — системные CA, иначе путь к CA-бандлу или false."""
+    return os.getenv("STAND_VERIFY", "").strip() or True
 ORIGINS = tuple(item.strip() for item in os.getenv(
     "APP_ORIGINS",
     os.getenv("AGENT_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
@@ -59,9 +67,14 @@ router = APIRouter()
 
 classifier = IntentClassifier()
 logger = logging.getLogger(__name__)
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
 
 FOREIGN_REPLY = "Я могу проверять данные только номера, под которым вы вошли в приложение."
-CLARIFY = "Уточните, что проверить: интернет, звонки, тариф, баланс или списания?"
+CLARIFY = "Не совсем понял запрос. Напишите, что случилось: интернет, связь, тариф, баланс или списания?"
 CONNECTION_QUESTION = ("Что именно происходит: нет сети, не проходят исходящие или входящие звонки? "
                        "Укажите место и когда началась проблема. Если нужна помощь специалиста, передам результаты проверки.")
 CONNECTION_SIGNAL_NOTE = "Сигнал телефона по данным номера определить нельзя."
@@ -83,10 +96,14 @@ class ChatIn(BaseModel):
     topic: Literal["internet", "calls", "charges", "other"] | None = None
     history: list[HistoryItem] = Field(default_factory=list, max_length=20)
     conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    action_id: ActionId | None = None
 
     @model_validator(mode="after")
     def one_input(self):
-        if (self.message is None) == (self.topic is None):
+        if self.action_id is not None and self.topic is not None:
+            raise ValueError("An action cannot be combined with a topic")
+        if self.action_id is None and (self.message is None) == (self.topic is None):
             raise ValueError("Exactly one of message or topic is required")
         if self.message is not None and not self.message.strip():
             raise ValueError("Empty message")
@@ -410,16 +427,56 @@ async def handle(msg: ChatIn, bearer: str):
 
 
 
-def _answer_text(event: dict) -> str:
-    if event["type"] == "message":
-        return event["text"]
-    if event["type"] == "card":
-        parts = [event["title"]]
-        parts += [f"{row['label']}: {row['value']}" for row in event["rows"]]
-        return "\n".join(parts)
-    if event["type"] == "handoff":
-        return "Обращение подготовлено для передачи оператору."
-    return ""
+def _display_blocks(events):
+    clean = conversations.sanitize_replika
+    return [
+        {"type": "message", "text": clean(event["text"])} if event["type"] == "message" else
+        {"type": "card", "title": clean(event["title"]), "rows": [
+            {"label": clean(row["label"]), "value": clean(str(row["value"]))} for row in event["rows"]
+        ]}
+        for event in events if event["type"] in {"message", "card"}
+    ]
+
+
+async def _commit_events(body, request, session, context, response_id, events, user_text, outcome):
+    repo = request.app.state.conversations
+    proposed = next((event for event in events if event["type"] == "handoff"), None)
+    events = [event for event in events if event["type"] != "handoff"]
+    offer = None
+    if proposed and body.conversation_id:
+        clean = conversations.sanitize_replika
+        payload = {key: clean(proposed[key]) for key in ("summary", "question", "intent")
+                   if isinstance(proposed.get(key), str)}
+        payload["checked"] = [clean(item) for item in proposed.get("checked") or [] if isinstance(item, str)]
+        offer = {"id": secrets.token_hex(16), "payload": payload}
+        events.append(message("Передать обращение оператору?"))
+    elif proposed:
+        events.append(message("Для передачи оператору откройте чат с сохранением истории."))
+    if proposed:
+        outcome = "needs_input"
+    if body.conversation_id is None:
+        return events
+    answer = saved_answer_text(events)
+    # The repository rebuilds history from persisted messages.
+    command = SaveTurn(
+        owner_id=session.owner_id, conversation_id=body.conversation_id,
+        revision=context.revision - 1, user_text=user_text, assistant_text=answer,
+        response_id=response_id, outcome=outcome, context=context,
+    )
+    saved = await repo.append_dialog_turn(
+        command, session_id=session.id, request_id=body.request_id,
+        blocks=_display_blocks(events), offer=offer,
+        title_text=user_text if body.topic is None and body.action_id is None else None,
+    )
+    if not saved:
+        return [{"type": "error", "text": "Ход уже сохранён или чат изменился. Обновите историю.",
+                 "request_id": body.request_id}]
+    if offer:
+        events.append({"type": "handoff_offer", "action_id": offer["id"], **offer["payload"]})
+    events.append({"type": "completion", "response_id": response_id, "request_id": body.request_id,
+                   "conversation_id": body.conversation_id, "outcome": outcome,
+                   "feedback_eligible": outcome == "answered"})
+    return events
 
 
 def _production_dialog_ports() -> DialogPorts:
@@ -445,7 +502,7 @@ async def _dialog_stream(body, request, authorization, session, context, respons
         )
     else:
         user_text = clean_turn_text(raw_text, context)
-        turn = TurnInput(text=user_text, menu_topic=body.topic, context=context)
+        turn = TurnInput(text=user_text, menu_topic=body.topic, context=context, action_id=body.action_id)
         ports = request.app.state.dialog_ports or _production_dialog_ports()
         result = await run_turn(
             turn, ports=ports,
@@ -454,27 +511,10 @@ async def _dialog_stream(body, request, authorization, session, context, respons
             authenticated_session=session is not None,
         )
 
-    if conversation_id is not None:
-        answer = clean_saved_answer("\n\n".join(filter(None, map(_answer_text, result.events))))
-        history = [*context.history, ContextMessage(role="user", content=user_text[:500])]
-        if assistant := clean_history_message("assistant", answer, user_text):
-            history.append(assistant)
-        updated = result.context.model_copy(update={"history": history[-8:]})
-        command = SaveTurn(
-            owner_id=session.owner_id, conversation_id=conversation_id, revision=context.revision,
-            user_text=user_text, assistant_text=answer, response_id=response_id,
-            outcome=result.outcome, context=clean_context(updated),
-        )
-        if not await request.app.state.conversations.append_dialog_turn(command):
-            yield sse({"type": "error", "text": "Диалог уже изменился. Отправьте сообщение ещё раз."})
-            return
-
-    for event in result.events:
+    updated = saved_turn_context(context, user_text, result)
+    for event in await _commit_events(body, request, session, updated, response_id,
+                                      result.events, user_text, result.outcome):
         yield sse(event)
-    if conversation_id is not None:
-        yield sse({"type": "completion", "response_id": response_id,
-                   "conversation_id": conversation_id, "outcome": result.outcome,
-                   "feedback_eligible": result.outcome == "answered"})
 
 
 @router.post("/chat")
@@ -489,63 +529,52 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
     if not is_bearer(authorization):
         raise HTTPException(status_code=401, detail="Требуется активная сессия абонента.")
 
+    if body.action_id is not None:
+        body = body.model_copy(update={"message": ACTION_TEXT[body.action_id]})
     context = None
-    if request.app.state.dialog_v2:
-        if conversation_id is not None:
-            load_context = getattr(repo, "load_context", None)
-            if load_context is None:
-                raise HTTPException(status_code=503, detail="Новый режим чата пока недоступен.")
-            context = await load_context(session.owner_id, conversation_id)
-            if context is None:
-                raise HTTPException(status_code=404, detail="Диалог не найден")
-        else:
-            history = []
-            # Mask full client messages before imposing the model's shorter history limit.
-            raw_history = body.history[-9:]
-            for index in range(max(0, len(raw_history) - 8), len(raw_history)):
-                item = raw_history[index]
-                previous = raw_history[index - 1].content if index else ""
-                if cleaned := clean_history_message(item.role, item.content, previous):
-                    history.append(cleaned)
-            context = TurnContext(history=history)
-    elif conversation_id is not None:
-        detail = await repo.get(session.owner_id, conversation_id)
-        if detail is None:
+    if conversation_id is not None:
+        context = await repo.load_context(session.owner_id, conversation_id)
+        if context is None:
             raise HTTPException(status_code=404, detail="Диалог не найден")
-        body = body.model_copy(update={"history": [
-            HistoryItem(role=item.role, content=item.content[:1000])
-            for item in detail.messages[-20:]
-        ]})
+    elif request.app.state.dialog_v2:
+        history = []
+        raw_history = body.history[-9:]
+        for index in range(max(0, len(raw_history) - 8), len(raw_history)):
+            item = raw_history[index]
+            previous = raw_history[index - 1].content if index else ""
+            if cleaned := clean_history_message(item.role, item.content, previous):
+                history.append(cleaned)
+        context = TurnContext(history=history)
 
     async def stream():
-        answers = []
         response_id = secrets.token_hex(16)
         outcome = "answered"
         try:
-            if context is not None:
+            if request.app.state.dialog_v2:
                 async for event in _dialog_stream(body, request, authorization, session, context, response_id):
                     yield event
                 return
-            async for event in handle(body, authorization):
-                if event["type"] in {"handoff", "error"}:
-                    outcome = event["type"]
+            legacy_body = body
+            if conversation_id is not None:
+                legacy_body = body.model_copy(update={"history": [
+                    HistoryItem(role=item.role, content=item.content) for item in context.history
+                ]})
+            buffered = []
+            async for event in handle(legacy_body, authorization):
+                if event["type"] in {"status", "error"}:
+                    yield sse(event)
+                    if event["type"] == "error":
+                        return
+                    continue
+                if event["type"] == "handoff":
+                    outcome = "handoff"
                 elif outcome == "answered" and event.get("outcome"):
                     outcome = event["outcome"]
-                if conversation_id is not None:
-                    text = _answer_text(event)
-                    if text:
-                        answers.append(text)
+                buffered.append(event)
+            next_context = TurnContext(revision=context.revision + 1) if context is not None else None
+            for event in await _commit_events(body, request, session, next_context, response_id,
+                                              buffered, _input_text(body), outcome):
                 yield sse(event)
-            if conversation_id is not None and answers:
-                saved = await repo.append_turn(
-                    session.owner_id, conversation_id, _input_text(body), "\n\n".join(answers)[:4000],
-                    response_id=response_id, outcome=outcome,
-                )
-                if not saved:
-                    raise RuntimeError("Answer could not be persisted")
-                yield sse({"type": "completion", "response_id": response_id,
-                           "conversation_id": conversation_id, "outcome": outcome,
-                           "feedback_eligible": outcome == "answered"})
         except httpx.HTTPStatusError as exc:
             code = exc.response.status_code
             text = "Войдите в приложение снова." if code in {401, 403} else "Не удалось получить данные. Попробуйте позже."
@@ -565,6 +594,45 @@ async def chat(body: ChatIn, request: Request, authorization: str | None = Heade
 @router.post("/chat/proactive")
 async def proactive():
     return None
+
+
+class HandoffConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+@router.post("/conversations/{conversation_id}/handoff")
+async def confirm_handoff(conversation_id: str, body: HandoffConfirmation, request: Request):
+    session_routes.check_csrf(request)
+    session = await session_routes.require_session(request)
+    repo = request.app.state.conversations
+    claim = await repo.claim_handoff(session.owner_id, session.id, conversation_id, body.action_id)
+    if claim is None:
+        raise HTTPException(status_code=404, detail="Действие не найдено")
+    if "payload" not in claim:
+        return claim
+
+    async def submit():
+        ticket_id = None
+        try:
+            ticket_id = await request.app.state.stand.submit_handoff(session.access_token, claim["payload"])
+            status = "confirmed"
+        except StandError as exc:
+            status = "failed" if exc.status in {400, 401, 403, 404, 422} else "unknown"
+        except Exception as exc:
+            logger.warning("handoff_unconfirmed", extra={"error_type": type(exc).__name__})
+            status = "unknown"
+        await repo.finish_handoff(body.action_id, status, ticket_id)
+        return {"status": status, "ticket_id": ticket_id}
+
+    # A disconnected browser must not interrupt recording an upstream result.
+    task = asyncio.create_task(submit())
+    tasks = request.app.state.handoff_tasks
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    result = await asyncio.shield(task)
+    await session_routes.require_session(request)
+    return result
 
 
 @router.get("/health")
@@ -587,14 +655,15 @@ def create_app(
     )
     app.add_exception_handler(RequestValidationError, invalid_chat_input)
     db = db or Database(os.getenv("DATABASE_PATH", "agent.db"))
-    stand_verify = os.getenv("STAND_VERIFY", "").strip()
+    stand_verify = _stand_verify()
     stand = stand or StandClient(
         base_url=_validate_base_url(STAND_URL),
         client_id=os.getenv("CLIENT_ID", ""),
         client_secret=os.getenv("CLIENT_SECRET", ""),
-        verify=stand_verify or True,
+        verify=stand_verify,
     )
     app.state.db = db
+    app.state.handoff_tasks = set()
     app.state.stand = stand
     app.state.session_service = SessionService(SessionStore(db), stand)
     app.state.conversations = conversations.SqliteConversationRepository(db)

@@ -68,6 +68,27 @@ def _topup(cause: InternetCause, amount: int, facts: BillingFacts) -> Diagnosis:
                      payable_topup_kopecks=payable)
 
 
+def _subscription_payment(facts: BillingFacts) -> Diagnosis:
+    cause = InternetCause.SUBSCRIPTION_UNPAID
+    missing = tuple(key for key in ("subscription_kopecks", "balance_kopecks") if getattr(facts, key) is None)
+    if missing:
+        return Diagnosis(cause, missing)
+    return _topup(cause, subscription_topup(facts.subscription_kopecks, facts.balance_kopecks), facts)
+
+
+def calculate_topup(facts: BillingFacts) -> Diagnosis:
+    """Calculate an explicit payment request from billing, independent of device checks."""
+    if facts.subscription_unpaid is True:
+        return _subscription_payment(facts)
+    if facts.subscription_unpaid is None:
+        return Diagnosis(None, ("subscription_unpaid",))
+    if facts.balance_kopecks is None:
+        return Diagnosis(None, ("balance_kopecks",))
+    if facts.balance_kopecks < 0:
+        return _topup(InternetCause.NEGATIVE_BALANCE, negative_balance_topup(facts.balance_kopecks), facts)
+    return Diagnosis(None)
+
+
 def _proposal(facts: BillingFacts, service_id: int, action: str) -> tuple[ServiceProposal, ...]:
     for offer in facts.offers:
         if offer.service_id != service_id:
@@ -77,7 +98,8 @@ def _proposal(facts: BillingFacts, service_id: int, action: str) -> tuple[Servic
                 continue
             if facts.balance_kopecks is not None and facts.balance_kopecks >= offer.price_kopecks:
                 return (ServiceProposal(offer, action),)
-        if action == "deactivate" and offer.is_active and offer.can_deactivate:
+        if (action == "deactivate" and offer.is_active and offer.can_deactivate
+                and facts.active_service_ids is not None and service_id in facts.active_service_ids):
             return (ServiceProposal(offer, action),)
     return ()
 
@@ -104,12 +126,7 @@ def diagnose_internet(facts: BillingFacts) -> Diagnosis:
         if facts.subscription_unpaid is None:
             return Diagnosis(None, ("subscription_unpaid",))
         if facts.subscription_unpaid:
-            missing = tuple(k for k in ("subscription_kopecks", "balance_kopecks")
-                            if getattr(facts, k) is None)
-            if missing:
-                return Diagnosis(C.SUBSCRIPTION_UNPAID, missing)
-            return _topup(C.SUBSCRIPTION_UNPAID,
-                          subscription_topup(facts.subscription_kopecks, facts.balance_kopecks), facts)
+            return _subscription_payment(facts)
         proposals = _proposal(facts, 1740, "activate") + _proposal(facts, 1249, "activate")
         return Diagnosis(C.PACK_EXHAUSTED, services=proposals)
     if facts.balance_kopecks is None:

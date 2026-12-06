@@ -157,14 +157,19 @@ async def complete(
         status = "invalid_response"
         raise ModelError(status, "Сервис модели вернул некорректный ответ.") from None
     finally:
-        logger.info("llm_completion", extra={
-            "llm_model": model,
-            "llm_status": status,
-            "llm_elapsed_ms": round((time.monotonic() - started) * 1000, 3),
-            "llm_prompt_tokens": usage.prompt_tokens if usage else None,
-            "llm_completion_tokens": usage.completion_tokens if usage else None,
-            "llm_total_tokens": usage.total_tokens if usage else None,
-        })
+        logger.info(
+            "llm_completion status=%s model=%s elapsed_ms=%.1f tokens=%s",
+            status, model, (time.monotonic() - started) * 1000,
+            usage.total_tokens if usage else None,
+            extra={
+                "llm_model": model,
+                "llm_status": status,
+                "llm_elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+                "llm_prompt_tokens": usage.prompt_tokens if usage else None,
+                "llm_completion_tokens": usage.completion_tokens if usage else None,
+                "llm_total_tokens": usage.total_tokens if usage else None,
+            },
+        )
 
 
 async def _request_completion(
@@ -182,14 +187,23 @@ async def _request_completion(
     ) as client:
         token = await _gigachat_tokens.get(client) if is_gigachat else LLM_API_KEY
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        response = await client.post("chat/completions", headers=headers, json=payload)
-        if response.status_code == 401 and is_gigachat:
-            token = await _gigachat_tokens.get(client, rejected=token)
-            response = await client.post(
-                "chat/completions", headers={"Authorization": f"Bearer {token}"}, json=payload
-            )
-        response.raise_for_status()
-        return response.json()
+        refreshed = False
+        attempt = 0
+        while True:
+            response = await client.post("chat/completions", headers=headers, json=payload)
+            if response.status_code == 401 and is_gigachat and not refreshed:
+                refreshed = True
+                token = await _gigachat_tokens.get(client, rejected=token)
+                headers = {"Authorization": f"Bearer {token}"}
+                continue
+            # GigaChat часто отвечает 429 при параллельных запросах: короткий
+            # повтор обычно проходит и не оставляет пользователя без ответа.
+            if response.status_code in {429, 500, 502, 503, 504} and attempt < 3:
+                attempt += 1
+                await asyncio.sleep(0.25 * (2 ** (attempt - 1)))
+                continue
+            response.raise_for_status()
+            return response.json()
 
 
 async def llm(messages: list[dict]) -> str:

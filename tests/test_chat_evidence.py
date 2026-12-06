@@ -7,6 +7,7 @@ import pytest
 from agent.chat_evidence import collect_evidence
 from agent.dialog_contracts import Fact, Focus, Pending, Slots, TopicRequest, TurnContext, Understanding
 from agent.intent_classifier import Intent
+from test_billing_domain import offer
 
 
 NOW = datetime(2026, 12, 5, 19, 15, tzinfo=timezone.utc)
@@ -24,8 +25,9 @@ def turn(*requests, act="new_request", scope="motiv"):
 
 
 class Stand:
-    def __init__(self, profile=None):
+    def __init__(self, profile=None, articles=()):
         self.profile = profile
+        self.articles = articles
         self.profile_reads = 0
         self.kb_queries = []
 
@@ -37,7 +39,9 @@ class Stand:
 
     async def search_evidence_kb(self, query):
         self.kb_queries.append(query)
-        return []
+        if isinstance(self.articles, Exception):
+            raise self.articles
+        return list(self.articles)
 
 
 def subscriber_profile():
@@ -163,6 +167,8 @@ async def test_apn_is_requested_once_after_the_billing_checks_pass():
     assert stand.profile_reads == 1
     assert [query.topic for query in stand.kb_queries] == ["apn"]
     assert result.next_step is not None and "APN" in result.next_step.guidance
+    assert "kb_apn_instruction" in result.missing
+    assert not any(button.get("label") == "Не помогло" for event in result.events for button in event.get("buttons", ()))
 
 
 @pytest.mark.asyncio
@@ -172,3 +178,165 @@ async def test_social_and_off_topic_turns_do_not_call_the_stand(interpretation):
     result = await collect_evidence(interpretation, TurnContext(), stand=stand, now=NOW)
     assert not any(result.model_dump().values())
     assert stand.profile_reads == 0 and stand.kb_queries == []
+
+
+def actions(bundle, kind):
+    return [button for event in bundle.events for button in event.get("buttons", ()) if button["kind"] == kind]
+
+
+@pytest.mark.asyncio
+async def test_cooling_beats_exhaustion_and_new_sms_report_gets_a_fresh_check():
+    snapshot = subscriber_profile()
+    active = snapshot["billing"]["services"]["service"]
+    active.append({"id": 2208, "is_blocked": False})
+    stand = Stand(snapshot)
+    inquiry = turn(request("internet", intent=Intent.INTERNET_DOWN, cooldown_check="package_purchase"))
+    result = await collect_evidence(inquiry, TurnContext(), stand=stand, now=NOW)
+    assert result.next_step.pending_kind == "sim_cooldown"
+    assert "Покупка пакета не снимает охлаждение" in result.next_step.guidance
+    assert "sim_verification_url_unavailable" in result.missing
+    assert not actions(result, "service") and not actions(result, "topup") and not actions(result, "link")
+
+    completed = turn(request("internet", intent=Intent.INTERNET_DOWN, cooldown_check="sms_completed"), act="followup")
+    active_report = await collect_evidence(completed, TurnContext(), stand=stand, now=NOW)
+    assert active_report.next_step.kind == "offer_operator"
+    assert any(item.source == "user_report" for item in active_report.checks)
+    active.pop()
+    refreshed = await collect_evidence(completed, TurnContext(), stand=stand, now=NOW)
+    assert any(item.source == "profile" and item.label == "Период охлаждения SIM" and item.result == "Нет"
+               for item in refreshed.checks)
+    assert any(item.source == "user_report" for item in refreshed.checks)
+    assert actions(refreshed, "topup")[0]["amount"] == 193.01
+    assert stand.profile_reads == 3 and not stand.kb_queries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, balance, limit, missing, expected", [
+    (3, "120", "193.01", None, 193.01),
+    (None, "-50", "100", None, 60),
+    (3, "120", "193", "payment_limit_exceeded", None),
+    (3, "120", None, "payment_limit_unknown", None),
+    (3, "312.99", "12", None, 1),
+])
+async def test_explicit_calculation_uses_fresh_billing_and_limit(status, balance, limit, missing, expected):
+    snapshot = subscriber_profile()
+    snapshot["billing"]["balance"][0]["sum"] = balance
+    if status is None:
+        del snapshot["roaming"]["status_id"]
+    snapshot["payment_limit"]["left_rub"] = limit
+    stand = Stand(snapshot)
+    chosen = await collect_evidence(turn(request("payment", payment_goal="choose_amount")),
+                                    TurnContext(), stand=stand, now=NOW)
+    assert not any(fact.kind == "minimum_topup" for fact in chosen.facts)
+    result = await collect_evidence(turn(request("payment", payment_goal="calculate_amount")),
+                                    TurnContext(), stand=stand, now=NOW)
+    assert [button["amount"] for button in actions(result, "topup")] == ([expected] if expected else [])
+    if missing:
+        assert missing in result.missing
+    assert stand.profile_reads == 2 and not stand.kb_queries
+
+
+@pytest.mark.asyncio
+async def test_post_payment_advice_requires_fresh_subscription_status_and_restored_package():
+    snapshot = subscriber_profile()
+    stand = Stand(snapshot)
+    inquiry = turn(request("internet", intent=Intent.INTERNET_DOWN))
+    first = await collect_evidence(inquiry, TurnContext(), stand=stand, now=NOW)
+    assert "авиарежим" not in first.next_step.guidance
+    context = TurnContext(fact_refs=first.facts)
+    del snapshot["roaming"]["status_id"]
+    snapshot["billing"]["resourcePack"][0]["volume"] = 10
+    refreshed = await collect_evidence(inquiry, context, stand=stand, now=NOW)
+    assert "авиарежим" in refreshed.next_step.guidance
+    assert any(fact.id == "internet_gb" and fact.display_value == "10 ГБ" for fact in refreshed.facts)
+    assert not stand.kb_queries and not actions(refreshed, "topup")
+
+
+@pytest.mark.asyncio
+async def test_subscription_scope_and_call_status_use_only_their_documented_sources():
+    snapshot = subscriber_profile()
+    snapshot["available_services"] = [
+        offer(1244, 0, active=True, name="Мобильный интернет", period="бесплатно"),
+        offer(2027, 0, active=True, name="Доступный интернет", period="бесплатно"),
+        offer(2101, 3, active=True, name="Мелодия вместо гудка", period="в сутки"),
+        offer(2102, 15, name="Гороскоп дня", period="в сутки"),
+        offer(1740, 230, active=True, name="Пакет интернета 3 ГБ"),
+    ]
+    snapshot["billing"]["services"]["ownTariffService"] = [
+        {"id": 1910, "fullName": "Интернет-пакет по тарифу", "is_blocked": False},
+        {"id": 1256, "fullName": "Входящие звонки", "is_blocked": True},
+    ]
+    snapshot["detalization"]["operations"] = [
+        {"type": "fee", "date": "2026-12-06T00:02:00", "name": "Абонплата", "price": 313},
+        {"type": "fee", "date": "2026-12-06T00:01:00", "service_id": 1740, "price": 230},
+        {"type": "fee", "date": "2026-12-06T00:00:00", "service_id": 2101, "price": 3},
+        {"type": "fee", "date": "2026-12-06T00:01:30", "service_id": 2102, "price": 15},
+    ]
+    stand = Stand(snapshot)
+    paid = request("services", service_view="paid_subscriptions")
+    result = await collect_evidence(turn(paid, request("services", service_view="tariff_included"), request("calls")),
+                                    TurnContext(), stand=stand, now=NOW)
+    cards = {event["title"]: event["rows"] for event in result.events if event["type"] == "card"}
+    assert cards["Подключённые платные подписки"] == [{"label": "Мелодия вместо гудка", "value": "3,00 ₽, в сутки"}]
+    assert {row["label"] for row in cards["Услуги, входящие в тариф"]} == {"Интернет-пакет по тарифу", "Входящие звонки"}
+    assert any(fact.id == "incoming_calls" and fact.display_value == "Ограничены по профилю" for fact in result.facts)
+    focus = Focus(id="paid", topic="services", slots=paid.slots)
+    context = TurnContext(focus=focus, fact_refs=result.facts)
+    snapshot["available_services"][3]["is_active"] = True  # A newer subscription was not in the displayed set.
+    charges = await collect_evidence(turn(request("charges", refers_to="paid", charge_scope="paid_subscriptions"),
+                                          act="followup"), context, stand=stand, now=NOW)
+    assert [fact.display_value for fact in charges.facts if fact.kind == "charge_amount"] == ["3,00 ₽"]
+    assert actions(charges, "service")[0]["service_id"] == 2101
+    assert stand.profile_reads == 2
+
+
+@pytest.mark.asyncio
+async def test_exhaustion_uses_two_confirmed_offers_and_remaining_mode_only_shows_balances():
+    snapshot = subscriber_profile()
+    del snapshot["roaming"]["status_id"]
+    snapshot["billing"]["balance"][0]["sum"] = "540"
+    snapshot["available_services"] = [offer(1740, 230, name="Пакет интернета 3 ГБ"),
+                                      offer(1249, 450, name="Досрочная перезагрузка тарифа")]
+    stand = Stand(snapshot)
+    exhausted = await collect_evidence(turn(request("internet", intent=Intent.PACKAGE_LIMIT, package_exhausted=True)),
+                                       TurnContext(), stand=stand, now=NOW)
+    assert {button["service_id"] for button in actions(exhausted, "service")} == {1740, 1249}
+    assert {fact.display_value for fact in exhausted.facts if fact.kind == "service_price"} == {"230,00 ₽", "450,00 ₽"}
+    assert any(fact.id == "next_charge_date" for fact in exhausted.facts)
+    remaining = await collect_evidence(turn(request("internet", intent=Intent.PACKAGE_LIMIT, package_exhausted=False)),
+                                       TurnContext(), stand=stand, now=NOW)
+    assert any(fact.id == "internet_gb" and fact.display_value == "0 ГБ" for fact in remaining.facts)
+    assert not actions(remaining, "service")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("article, confirmed", [([], False), ([{"title": "Белый список МОТИВ", "text": "RuTube входит в белый список МОТИВ."}], True)])
+async def test_rutube_availability_comes_from_scoped_kb_or_stays_unknown(article, confirmed):
+    stand = Stand(articles=article)
+    result = await collect_evidence(turn(request("internet", device_topic="white_list", resource="rutube")),
+                                    TurnContext(), stand=stand, now=NOW)
+    assert bool(result.facts) is confirmed
+    assert ("rutube_availability" in result.missing) is not confirmed
+    assert [(query.topic, query.resource) for query in stand.kb_queries] == [("white_list", "rutube")]
+    assert actions(result, "link")[0]["url"] == "https://whitelist.motivtelecom.ru/"
+
+
+@pytest.mark.asyncio
+async def test_apn_and_tethering_search_for_different_instructions_and_distinguish_kb_failure():
+    stand = Stand(articles=[
+        {"title": "Настройки APN", "text": "Укажите точку доступа APN: inet.ycc.ru."},
+        {"title": "Режим модема", "text": "Включите режим модема в настройках сети."},
+    ])
+    apn = await collect_evidence(turn(request("device", device_topic="apn")), TurnContext(), stand=stand, now=NOW)
+    assert len(apn.articles) == 1 and "inet.ycc.ru" in apn.articles[0].excerpt
+    tether = turn(request("device", device_topic="tethering"))
+    result = await collect_evidence(tether, TurnContext(), stand=stand, now=NOW)
+    assert [article.excerpt for article in result.articles] == ["Включите режим модема в настройках сети."]
+    assert [query.topic for query in stand.kb_queries] == ["apn", "tethering"] and stand.profile_reads == 0
+    stand.articles = []
+    empty = await collect_evidence(tether, TurnContext(), stand=stand, now=NOW)
+    stand.articles = TimeoutError("private failure")
+    unavailable = await collect_evidence(tether, TurnContext(), stand=stand, now=NOW)
+    assert "kb_article" in empty.missing and "kb_unavailable" not in empty.missing
+    assert "kb_unavailable" in unavailable.missing
+    assert "private failure" not in unavailable.model_dump_json()

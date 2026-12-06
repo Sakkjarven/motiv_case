@@ -11,7 +11,7 @@ from agent import main
 from agent.conversations import SqliteConversationRepository
 from agent.db import Database
 from agent.dialog_contracts import (
-    Check, ContextMessage, EvidenceBundle, Fact, Focus, NextStep, Pending,
+    ArticleExcerpt, Check, ContextMessage, EvidenceBundle, Fact, Focus, NextStep, Pending,
     RenderedAnswer, Slots, TurnContext, TurnInput,
 )
 from agent.dialog_turn import DialogPorts, understand
@@ -113,15 +113,12 @@ class ContextStub(SqliteConversationRepository):
             return None
         return self.states.get((owner_id, conversation_id), TurnContext())
 
-    async def append_dialog_turn(self, command):
+    async def append_dialog_turn(self, command, **transport):
         key = (command.owner_id, command.conversation_id)
         previous = self.states.get(key, TurnContext())
         if self.reject_save or command.revision != previous.revision:
             return False
-        saved = await self.append_turn(
-            *key, command.user_text, command.assistant_text,
-            response_id=command.response_id, outcome=command.outcome,
-        )
+        saved = await super().append_dialog_turn(command, **transport)
         if saved:
             self.states[key] = command.context
             self.commands.append(command)
@@ -178,6 +175,8 @@ async def demo(monkeypatch, tmp_path):
         if Intent.DEVICE_SETTINGS in intents:
             return EvidenceBundle(
                 checks=checks, next_step=NextStep(kind="advise", guidance="Проверьте APN."),
+                articles=[ArticleExcerpt(article_id="apn", title="Настройки APN",
+                                         excerpt="Укажите точку доступа APN: inet.ycc.ru.")],
                 events=[
                     {"type": "message", "text": "Проверьте APN.", "buttons": [
                         {"kind": "reply", "label": "Не помогло",
@@ -333,6 +332,7 @@ async def test_apn_failure_offers_operator_and_explicit_request_reuses_real_chec
     setup = await send(client, chat_id, "Настройки APN")
     assert [event["type"] for event in setup] == ["status", "message", "completion"]
     assert setup[1]["buttons"] == [{"kind": "reply", "label": "Не помогло", "text": "Не помогло"}]
+    assert "inet.ycc.ru" in setup[1]["text"]
     assert repo.commands[-1].context.pending.kind == "apn_result"
     failure = await send(client, chat_id, "Не помогло")
     assert [event["type"] for event in failure] == ["status", "message", "completion"]
@@ -341,9 +341,9 @@ async def test_apn_failure_offers_operator_and_explicit_request_reuses_real_chec
 
     trace.clear()
     accepted = await send(client, chat_id, "Передайте оператору")
-    assert [event["type"] for event in accepted] == ["status", "handoff", "completion"]
-    assert "APN" in accepted[1]["summary"]
-    assert accepted[1]["checked"] == ["Профиль текущего номера: Данные получены"]
+    assert [event["type"] for event in accepted] == ["status", "message", "handoff_offer", "completion"]
+    assert "APN" in accepted[2]["summary"]
+    assert accepted[2]["checked"] == ["Профиль текущего номера: Данные получены"]
     assert trace == ["status", "understanding", "answer"]
     assert rendered[-1].allow_handoff_summary
     assert repo.commands[-1].context.pending is None
@@ -368,26 +368,14 @@ async def test_internet_advice_for_another_cause_does_not_open_apn_step(demo, mo
 
 
 @pytest.mark.asyncio
-async def test_bearer_only_handoff_requires_verified_stand_access(demo, monkeypatch):
+async def test_bearer_only_request_cannot_confirm_without_saved_context(demo):
     client, _, _, trace, _, _, _, _, _ = demo
     client.cookies.clear()
     headers = {"Authorization": "Bearer account-1"}
     response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
-    assert [event["type"] for event in events(response)] == ["status", "handoff"]
-    assert trace.count("profile") == 1
-
-    class RejectedReads:
-        async def read_profile(self):
-            response = httpx.Response(401, request=httpx.Request("GET", "http://localhost/profile"))
-            response.raise_for_status()
-
-    @asynccontextmanager
-    async def rejected(*_args):
-        yield RejectedReads()
-
-    monkeypatch.setattr(main, "open_stand_reads", rejected)
-    response = await client.post("/api/chat", json={"message": "Передайте оператору"}, headers=headers)
-    assert [event["type"] for event in events(response)] == ["status", "error"]
+    assert [event["type"] for event in events(response)] == ["status", "message"]
+    assert "оператор" in events(response)[1]["text"]
+    assert "profile" not in trace
 
 
 @pytest.mark.asyncio
@@ -404,7 +392,7 @@ async def test_confirmation_requires_pending_state_and_stale_turn_emits_only_err
     assert repo.commands[-1].context.pending.kind == "operator_confirmation"
     replies.append(OFF_TOPIC)
     confirmed = await send(client, chat_id, "Да")
-    assert confirmed[1]["type"] == "handoff"
+    assert confirmed[2]["type"] == "handoff_offer"
     await send(client, chat_id, "Перенести номер")
     await send(client, chat_id, "Не передавайте оператору")
     assert repo.commands[-1].context.pending is None
@@ -435,7 +423,7 @@ async def test_composer_timeout_keeps_grounded_fallback(demo, monkeypatch):
     # Swap the composed result while leaving the first call and read adapters in the app.
     monkeypatch.setattr(main, "run_turn", _with_composer(main.run_turn, timeout))
     result = await send(client, chat_id, "Какой баланс?")
-    assert "120,00 ₽" in result[1]["text"]
+    assert result[1]["text"] == "Баланс — 120,00 ₽."
     assert result[2]["rows"][0]["value"] == "120,00 ₽"
     assert result[-1]["outcome"] == "answered"
 
@@ -465,14 +453,16 @@ async def test_newer_saved_turn_prevents_slow_handoff_from_escaping(demo, monkey
             await release.wait()
         return result
 
+    offered = await send(client, chat_id, "Передайте оператору")
+    assert offered[-1]["outcome"] == "needs_input"
     monkeypatch.setattr(main, "run_turn", pause_before_save)
     async with asyncio.TaskGroup() as tasks:
-        slow = tasks.create_task(send(client, chat_id, "Передайте оператору"))
+        slow = tasks.create_task(send(client, chat_id, "Да"))
         await asyncio.wait_for(waiting.wait(), timeout=1)
         new = await send(client, chat_id, "Какой баланс?")
         release.set()
     assert [event["type"] for event in slow.result()] == ["status", "error"]
-    assert [command.response_id for command in repo.commands] == [new[-1]["response_id"]]
+    assert [command.response_id for command in repo.commands] == [offered[-1]["response_id"], new[-1]["response_id"]]
 
 
 def _with_composer(run, compose_answer):
@@ -545,3 +535,21 @@ async def test_social_turn_does_not_call_model_evidence_or_composer():
     text = result.events[0]["text"]
     assert "ассистент" in text.casefold()
     assert "интернет" in text.casefold()
+
+
+@pytest.mark.asyncio
+async def test_model_can_resolve_an_ordinal_for_a_known_charge():
+    focus = Focus(id="recent", topic="charges", intent=Intent.DISPUTE_CHARGE, slots=Slots(**slots(charge_ordinal="last")))
+    context = TurnContext(focus=focus)
+
+    async def model(*_args, **_kwargs):
+        return completion({"scope": "motiv", "act": "followup", "requests": [
+            request("charges", "dispute_charge", reference=focus.id, charge_ordinal="previous"),
+        ]})
+
+    result = await understand(TurnInput(text="А та, которая была прямо перед этой?", context=context),
+                              model=model, deadline=time.monotonic() + 1)
+    assert [(r.refers_to, r.slots.charge_ordinal) for r in result.requests] == [(focus.id, "previous")]
+    result = await understand(TurnInput(text="Нет, последнее списание", context=context),
+                              model=model, deadline=time.monotonic() + 1)
+    assert [r.slots.charge_ordinal for r in result.requests] == ["last"]

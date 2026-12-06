@@ -173,7 +173,8 @@ export default function App() {
                 <button className="sheet-row muted" onClick={() => setTopUp(false)}>Закрыть</button>
               </div>
             </div>
-          ) : <TopUpSheet onClose={() => setTopUp(false)} onDone={() => { setTopUp(false); loadProfile(); }} />)}
+          ) : <TopUpSheet onClose={() => setTopUp(false)} onSessionExpired={clearAccount}
+            onDone={() => { setTopUp(false); loadProfile(); }} />)}
           {menu && <AccountMenu preview={chatPreview} onClose={() => setMenu(false)} onChanged={loadProfile} onLogout={clearAccount} />}
         </div>
       </div>
